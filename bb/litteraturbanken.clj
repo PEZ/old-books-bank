@@ -134,12 +134,22 @@
   (walk/postwalk-replace {'PAGE n} nav-template))
 
 (def ^:private probe-form
-  "Scittle form: current pager number, total, overlay length + fingerprint."
-  '(let [pt (.-textContent (js/document.querySelector ".pages"))
-         ov (js/document.querySelector ".overlay")
-         t  (if ov (.-textContent ov) "")]
+  "Scittle form: what the reader is actually showing, and a fingerprint of its
+   text layer.
+
+   `:shown` is the page number in the facsimile image's filename, which is the
+   only trustworthy answer to which page is on screen. `:page`, the pager, is
+   derived from the location we set ourselves, so it reads as the target the
+   instant we ask for it \u2014 before the reader has moved, and even when the reader
+   drops the page change entirely."
+  '(let [pt  (.-textContent (js/document.querySelector ".pages"))
+         im  (js/document.querySelector "img.faksimil")
+         src (if im (.-src im) "")
+         ov  (js/document.querySelector ".overlay")
+         t   (if ov (.-textContent ov) "")]
      {:page  (some-> (re-find #"^\d+" (or pt "")) js/parseInt)
       :total (some-> (re-find #"\d+$" (or pt "")) js/parseInt)
+      :shown (some-> (re-find #"_(\d+)\.jpe?g" src) second js/parseInt)
       :len   (count t)
       :fp    (subs t 0 (min 60 (count t)))}))
 
@@ -184,20 +194,49 @@
                              ws)}))
            (js/document.querySelectorAll ".overlay > div > div"))))
 
+(defn fresh?
+  "Is the reader really showing page `n`, text layer and all?
+
+   Three things must hold: the facsimile image is page `n`'s, the text layer has
+   stopped changing, and \u2014 unless the page carries no text at all \u2014 it is not
+   still the text banked for the page before.
+
+   The pager is deliberately ignored. It answers from the location we set, so it
+   agrees immediately, and a probe pair taken while the reader lags is both
+   perfectly stable and perfectly stale: that is how a run of pages used to be
+   banked as copies of the one before it."
+  [n banked-fp {:keys [shown len fp]} previous]
+  (boolean (and (= shown n)
+                previous
+                (= len (:len previous))
+                (= fp (:fp previous))
+                (or (zero? len) (not= fp banked-fp)))))
+
 (defn fetch-page!
-  "Navigate the browser to page n, wait until it settles, return {:page :total :lines}.
-   Settled = pager shows n AND overlay fingerprint stable across two probes."
-  [port n {:keys [poll-ms max-polls] :or {poll-ms 150 max-polls 60}}]
+  "Take the reader to page `n` and answer with {:page :total :fp :lines} once it
+   is really showing it, or with :stale? and no lines if it never gets there.
+
+   `banked-fp` is the fingerprint of the page banked just before this one \u2014 see
+   `fresh?`. The navigation is re-sent every `renav` polls, because the reader
+   drops a page change now and then, from the REPL as well as from a mouse; a
+   repeat is what gets it moving."
+  [port n banked-fp {:keys [poll-ms max-polls renav] :or {poll-ms 150 max-polls 90 renav 20}}]
   (browser-eval port (nav-form n))
-  (loop [i 0 prev nil]
+  (loop [i 0 previous nil]
     (Thread/sleep poll-ms)
-    (let [{:keys [page total len fp] :as cur} (browser-eval port probe-form)
-          settled? (and (= page n) prev (= (:len prev) len) (= (:fp prev) fp))]
+    (let [probe (browser-eval port probe-form)]
       (cond
-        settled? {:page n :total total :lines (clean-lines (browser-eval port read-form))}
-        (>= i max-polls) {:page n :total total :timeout? true
-                          :lines (clean-lines (browser-eval port read-form))}
-        :else (recur (inc i) cur)))))
+        (fresh? n banked-fp probe previous)
+        {:page n :total (:total probe) :fp (:fp probe)
+         :lines (clean-lines (browser-eval port read-form))}
+
+        (>= i max-polls)
+        {:page n :total (:total probe) :fp banked-fp :stale? true :lines []}
+
+        :else
+        (do (when (zero? (mod (inc i) renav))
+              (browser-eval port (nav-form n)))
+            (recur (inc i) probe))))))
 
 (defn- write-edn! [out data]
   (some-> (fs/parent out) fs/create-dirs)
@@ -218,15 +257,42 @@
        :out (or out (str "data/" (or (book-slug (:path raw)) "book") ".edn"))
        :book (book-meta raw total)})))
 
-(defn- report-page! [n end {:keys [lines timeout?]}]
+(defn- report-page! [n end {:keys [lines stale?]}]
   (println (format "  page %d/%d  %d lines  %d fragments%s"
                    n end (count lines)
                    (reduce + (map (comp count :frags) lines))
-                   (if timeout? "  \u26a0 TIMEOUT" ""))))
+                   (if stale? "  \u26a0 STALE, left empty" ""))))
+
+(defn- bank-page
+  "Bank page `n` into a download's running state: the pages so far, the
+   fingerprint to judge the next page against, and which pages never rendered."
+  [port end state n]
+  (let [page (fetch-page! port n (:fp state) {})]
+    (report-page! n end page)
+    (cond-> (-> state
+                (update :pages conj {:page n :lines (:lines page)})
+                (assoc :fp (:fp page)))
+      (:stale? page) (update :stale conj n))))
+
+(defn- report-download!
+  "Close a download with the two numbers that say whether it went well: how many
+   pages carry text, and how many of those are actually different.
+
+   A gap between them means the reader was serving pages it had already served,
+   which is what silently duplicated whole runs of pages before `fresh?`."
+  [{:keys [pages stale]} out]
+  (let [texts (->> pages
+                   (map #(->> % :lines (mapcat :frags) (map first) (apply str)))
+                   (remove str/blank?))]
+    (println (format "Done. %d pages, %d with text, %d distinct \u2192 %s"
+                     (count pages) (count texts) (count (distinct texts)) out))
+    (when (seq stale)
+      (println (format "  \u26a0 %d pages never rendered and were banked empty: %s"
+                       (count stale) (str/join ", " stale))))))
 
 (defn download-book!
   "Loop pages start..end, collecting {:page :lines}, checkpointing every `every`
-   pages, writing the final EDN vector to `out`. Returns {:pages :out}.
+   pages, writing the final EDN to `out`. Returns {:pages :out :book :stale}.
 
    `end` defaults to the page count the reader reports, and `out` to a name
    derived from the author and title in the reader's URL, so downloading a
@@ -237,16 +303,14 @@
         save! (fn [acc] (write-edn! out {:book book :pages acc}))]
     (println (format "Downloading %s \u2014 pages %d\u2013%d of %d \u2192 %s"
                      (or (:title book) "book") start end total out))
-    (loop [n start acc []]
+    (loop [n start state {:pages [] :stale [] :fp nil}]
       (if (> n end)
-        (do (save! acc)
-            (println (format "Done. %d pages \u2192 %s" (count acc) out))
-            {:pages (count acc) :out out :book book})
-        (let [page (fetch-page! port n {})
-              acc' (conj acc {:page n :lines (:lines page)})]
-          (report-page! n end page)
-          (when (zero? (mod n every)) (save! acc'))
-          (recur (inc n) acc'))))))
+        (do (save! (:pages state))
+            (report-download! state out)
+            {:pages (count (:pages state)) :out out :book book :stale (:stale state)})
+        (let [state (bank-page port end state n)]
+          (when (zero? (mod n every)) (save! (:pages state)))
+          (recur (inc n) state))))))
 
 (defn download
   "Task entry: parse CLI opts and download."
