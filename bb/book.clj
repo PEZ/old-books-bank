@@ -137,6 +137,37 @@
       (subvec ls 1)
       ls)))
 
+(defn- line-leading
+  "Median vertical step between consecutive lines."
+  [lines]
+  (median (map (fn [[a b]] (- (:top b) (:top a))) (partition 2 1 lines))))
+
+(defn split-notes
+  "Split a page into its body and its footnote block.
+
+   Footnotes are set at the foot of the page in smaller type, and set tighter
+   than the body. A run of at least two such lines is required, plus the tighter
+   leading, because the OCR reports type size per line and reports it noisily:
+   isolated body lines come back a point or two small at the body's own left and
+   right margins, and a lone small line is far more often that noise than a note.
+
+   The gap separating note from body looks like the obvious signal and is not
+   usable — measured against the body's leading it runs anywhere from 0.7 to 1.6,
+   so a note block often sits closer to the last body line than body lines sit to
+   each other."
+  [lines]
+  (let [lines (vec lines)
+        body-size (median (keep :size lines))
+        small? (fn [l] (and body-size (:size l) (< (:size l) (* 0.9 body-size))))
+        run (count (take-while small? (rseq lines)))
+        start (- (count lines) run)
+        body (subvec lines 0 start)
+        body-lead (line-leading body)
+        note-lead (when (> run 1) (line-leading (subvec lines start)))]
+    (if (and (>= run 2) body-lead note-lead (< note-lead (* 0.85 body-lead)))
+      {:body body :notes (subvec lines start)}
+      {:body lines :notes []})))
+
 (defn place-lines
   "Classify each line by geometry. Done per page: the overlay's coordinate
    origin differs from scan to scan, so only distances *within* a page mean
@@ -222,9 +253,31 @@
   [s]
   (str/replace (or s "") #"(?<=\d) (?=\d)" ""))
 
+(defn notes->footnotes
+  "A page's footnote block as pandoc inline footnotes, one per note. A note opens
+   where a line is indented past the block's own left margin. Brackets in the
+   text are escaped, or the first one would close the footnote early."
+  [notes]
+  (let [med (median (keep :left notes))]
+    (->> notes
+         (reduce (fn [acc l]
+                   (if (or (empty? acc)
+                           (and med (:left l) (> (:left l) (+ med 4))))
+                     (conj acc [l])
+                     (update acc (dec (count acc)) conj l)))
+                 [])
+         (mapv (fn [note-lines]
+                 (str "^["
+                      (-> (map :text note-lines)
+                          join-parts
+                          fix-spacing
+                          (str/replace #"([\[\]])" "\\\\$1"))
+                      "]"))))))
+
 (defn lines->blocks
   "Fold a flat line sequence into {:type :heading|:para} blocks. A chapter
-   numeral absorbs the centered title lines that follow it."
+   numeral absorbs the centered title lines that follow it, and a page's
+   footnotes attach to the paragraph that was open when the page ended."
   [lines]
   (loop [[l & more] lines
          cur nil
@@ -234,6 +287,11 @@
       (cond
         (:consumed? l)
         (recur more cur out)
+
+        (:notes l)
+        (recur more
+               (update (or cur {:type :para :parts []}) :notes (fnil into []) (:notes l))
+               out)
 
         (:heading? l)
         (recur more
@@ -248,13 +306,22 @@
         :else
         (recur more (update cur :parts conj (:text l)) out)))))
 
+(defn marked-page
+  "A page's body lines, classified, with its footnote block appended as a
+   sentinel that the block folding turns into pandoc footnotes."
+  [ctx page]
+  (let [{:keys [body notes]} (split-notes (strip-running-head ctx page))]
+    (cond-> (mark-structure ctx body)
+      (seq notes) (conj {:notes (notes->footnotes notes)}))))
+
 (defn book->blocks
-  "Whole book as blocks. Paragraphs flow across page boundaries."
+  "Whole book as blocks. Paragraphs flow across page boundaries, and each page's
+   footnotes ride along with whichever paragraph was open when the page ended."
   [pages]
   (let [ctx {:patterns (running-head-patterns pages)
              :offset (page-number-offset pages)}]
     (->> pages
-         (mapcat #(mark-structure ctx (strip-running-head ctx %)))
+         (mapcat #(marked-page ctx %))
          lines->blocks)))
 
 (defn escape-block-markers
@@ -266,10 +333,24 @@
       (str/replace #"^([-*+>#])" "\\\\$1")
       (str/replace #"^(\d+)([.)])(\s)" "$1\\\\$2$3")))
 
-(defn block->markdown [{:keys [type text parts]}]
+(defn strip-note-markers
+  "Drop the footnote reference digits the OCR reads as ordinary text.
+
+   Only the unambiguous ones: a digit or two fastened straight onto a closing
+   period, and a leading digit or two in front of a lowercase word, which is how
+   a marker looks when it sits before text continuing from the previous page. A
+   real sentence opens with a capital and a year carries four digits, so neither
+   is at risk."
+  [s]
+  (-> (or s "")
+      (str/replace #"\.(\d{1,2})(?=\s|$)" ".")
+      (str/replace #"^\d{1,2}\s+(?=\p{Ll})" "")))
+
+(defn block->markdown [{:keys [type text parts notes]}]
   (case type
     :heading (str "## " (-> text fix-spacing tighten-digits))
-    :para (-> parts join-parts fix-spacing escape-block-markers)))
+    :para (str (-> parts join-parts fix-spacing strip-note-markers escape-block-markers)
+               (str/join notes))))
 
 (defn yaml-front-matter [{:keys [title author lang]}]
   (str "---\n"

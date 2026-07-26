@@ -42,6 +42,26 @@ constant is not delicate — tune it with `--gap-k` if a future scan disagrees.
 `read-book` hydrates each line through this, adding `:text`, `:left`, `:right`
 and `:size`, so everything downstream sees the shape it always did.
 
+### Type size is noisy; footnotes need two signals
+
+Footnotes are set at the foot of the page in smaller, tighter-set type, and
+`split-notes` lifts them out into pandoc inline footnotes so they stop landing
+in the middle of whatever sentence the page break fell on.
+
+Getting there cost two wrong guesses, both worth not repeating:
+
+- **`:size` is unreliable per line.** Isolated body lines come back a point or
+  two small, at the body's own left and right margins. In one volume 92 pages
+  had exactly one "small" line — all noise. So a run of at least two is
+  required, confirmed by leading tighter than the body's.
+- **The gap above a note block is not a signal.** It looks like the obvious one,
+  but measured against body leading it ranges from 0.7 to 1.6: a note often sits
+  *closer* to the last body line than body lines sit to each other.
+
+The lesson generalises. When a signal looks obvious, measure its distribution
+across a whole volume before building on it. Both mistakes would have passed a
+spot check on a single page.
+
 ## The fast loop
 
 Load `bb/book.clj` into a bb REPL and run the pure functions against a real

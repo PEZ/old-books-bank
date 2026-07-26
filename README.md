@@ -103,6 +103,11 @@ word across several of them. Their positions are what say where the real word
 boundaries are: a gap wider than a third of the type size is a space, anything
 narrower is a broken word. `make-book` reassembles the words on the way in.
 
+Footnotes are recognised by their smaller, tighter-set type at the foot of a
+page and emitted as proper footnotes, rather than being spliced into whatever
+sentence the page break interrupted. Their reference digits, which the OCR reads
+as ordinary text, are stripped where they are unambiguous.
+
 ## Banking another book
 
 Open it in the reader, run the two tasks, then find its `--from`/`--skip` by
