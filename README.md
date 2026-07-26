@@ -7,9 +7,9 @@ Swedish literature. Its reader shows one page image at a time with an invisible
 OCR text layer laid over it — good enough to read, awkward to *read through*.
 This project banks those pages and rebuilds them as ebooks.
 
-It works in two deliberately separate stages:
+It works in two separate stages:
 
-**Download** drives the reader from a Babashka task through a live browser REPL,
+**Download** drives the reader from a Babashka task through a live browser REPL (Epupp/Scittle),
 page by page, and stores each line's text *together with its geometry* — where
 on the page it sits, how far it is indented, where it ends.
 
@@ -17,7 +17,7 @@ on the page it sits, how far it is indented, where it ends.
 record of the printed layout, so paragraphs, chapter headings and end-of-line
 hyphenation are all reconstructed from coordinates, then handed to pandoc.
 
-Keeping them apart matters: downloading needs a live browser and takes a while,
+Downloading needs a live browser and takes a while,
 while interpretation is cheap and pure. Heuristics can be refined and re-run
 endlessly without touching the network.
 
@@ -26,16 +26,27 @@ endlessly without touching the network.
 - [Babashka](https://babashka.org)
 - [pandoc](https://pandoc.org), plus a LaTeX with `xelatex` for PDF output
   (xelatex is what handles the Swedish diacritics)
-- Chrome or Edge with the [Epupp](https://github.com/PEZ/epupp) extension
+- The [Epupp](https://github.com/PEZ/epupp) extension running in something Chrome-ish or Firefox.
 
 ## Quick start
 
+1. In the Epupp popup: **Relay** mode (not Direct). Websocket **3340**, nREPL **3339**.
+   Open the book's `faksimil` page and click **Connect** (Epupp waits if the relay
+   isn't up yet).
+2. Start the relay:
+
 ```bash
-bb browser-nrepl          # relay: nREPL 3339, websocket 3340
+bb browser-nrepl          # nREPL 3339, websocket 3340
 ```
 
-Open the book's `.../sida/1/faksimil` page, then click **Connect** in the Epupp
-popup (websocket port 3340). Now:
+For `download-book` alone, that's enough. For Calva or agent work, also:
+
+3. In Calva: **Connect** with the **Epupp** sequence (TCP nREPL **3339** — not
+   scittle/Direct; that hosts 3340 and fights the relay).
+4. Optionally **Jack-in** Babashka for local `bb/` REPL and
+   `(litteraturbanken/browser-eval …)`.
+
+Then:
 
 ```bash
 bb download-book          # whole book -> data/<author>-<title>.edn

@@ -50,9 +50,18 @@ bb task --(nrepl client)--> relay :3339 --(websocket :3340)--> Epupp
 --> Scittle REPL in the reader tab
 ```
 
-Start `bb browser-nrepl`, open the book's `faksimil` page, click Connect in the
-Epupp popup. Then `(litteraturbanken/browser-eval 3339 '(some form))` evaluates
-in the page.
+Connection order: see `README.md` **Quick start**. Use Epupp **Relay** + Calva
+Epupp→3339, not Direct/scittle (Direct is Calva hosting the WebSocket; bb's TCP
+client cannot talk to it).
+
+Calva's **epupp** session and bb's `browser-eval` (via `babashka.nrepl-client`
+→ relay `:3339`) both reach the same tab. They work fine sequentially — do
+**not** overlap evals. `sci.nrepl` routes browser replies through a single
+`!last-ctx`, so concurrent clients steal each other's responses and hang the
+waiting client (and a hung bb eval blocks that nREPL session until jack-in
+restart).
+
+`(litteraturbanken/browser-eval 3339 '(some form))` evaluates in the page.
 
 Browser code is written as **quoted Clojure forms**, serialized with `pr-str` at
 the edge inside `browser-eval`. Keep it that way — it reads and edits as code
