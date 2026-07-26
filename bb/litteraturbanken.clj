@@ -30,9 +30,15 @@
    heuristics without re-downloading the book.
 
    Browser code is written as quoted Clojure forms and serialized with `pr-str`
-   at the edge (`browser-eval`), so it reads and edits like normal code."
+   at the edge (`browser-eval`), so it reads and edits like normal code.
+
+   A second, browserless way in: `list-titles` asks the site's own catalog what
+   an author has as facsimiles, which answers with each volume's page count and
+   starting page \u2014 enough to plan a series without opening any of it."
   (:require [babashka.fs :as fs]
+            [babashka.http-client :as http]
             [babashka.nrepl-client :as nrepl]
+            [cheshire.core :as json]
             [clojure.edn :as edn]
             [clojure.pprint :as pp]
             [clojure.string :as str]
@@ -246,3 +252,104 @@
   "Task entry: parse CLI opts and download."
   [opts]
   (download-book! opts))
+
+(def ^:private site "https://litteraturbanken.se")
+
+(def ^:private reader-root
+  "The reader lives under /f\u00f6rfattare, percent-encoded so the URLs we print
+   are safe to paste anywhere."
+  (str site "/f%C3%B6rfattare"))
+
+(defn as-author-id
+  "An author's id, given either the id itself or any Litteraturbanken URL that
+   carries it."
+  [s]
+  (let [s (str/trim (or s ""))]
+    (if (str/includes? s "/")
+      (second (re-find #"/([^/]+)/titlar" (java.net.URLDecoder/decode s "UTF-8")))
+      (not-empty s))))
+
+(defn catalog-url
+  "The site's own catalog of an author's facsimile volumes, asked for without the
+   bulky per-page fields we have no use for."
+  [author]
+  (str site "/api/list_all/faksimil/" author
+       "?author_type=main,scholar"
+       "&exclude=text,parts,sourcedesc,errata,pages,content_vector,faksimil_sizes"
+       "&sort_field=sortkey%7Casc&to=10000"))
+
+(defn volume
+  "A catalog entry as what it takes to bank it: which volume it is, how many
+   pages a download will page through, where to open it, and the file it banks to.
+
+   `endpagename` is the last page the reader's pager counts to, which is what a
+   download loops over. `page_count` counts every scan, including the covers the
+   pager leaves out, so it is not the number we want."
+  [author {:keys [titlepath shorttitle title imprintyear page_count endpagename startpagename]}]
+  {:title-id titlepath
+   :title (or (clean-title (or (not-empty shorttitle) title)) titlepath)
+   :year imprintyear
+   :pages (or (parse-long (str endpagename)) page_count)
+   :url (str reader-root "/" author "/titlar/" titlepath "/sida/" startpagename "/faksimil")
+   :out (str "data/" (str/join "-" [(slug author) (slug titlepath)]) ".edn")})
+
+(defn fetch-catalog!
+  "What Litteraturbanken has by an author, as facsimiles: the author's name as the
+   catalog spells it, and a volume map per title."
+  [author]
+  (let [{:keys [data]} (-> (catalog-url author) http/get :body (json/parse-string true))]
+    {:author (-> data first :main_author :full_name)
+     :volumes (mapv #(volume author %) data)}))
+
+(defn- tab-author
+  "Whoever the connected tab is reading, if the relay answers at all."
+  [port]
+  (try
+    (as-author-id (browser-eval port '(js/decodeURIComponent js/window.location.pathname)))
+    (catch Exception _ nil)))
+
+(defn- resolve-author
+  "The author to list: the one asked for, else whoever the connected tab is
+   reading. Neither answering is a hard failure, because a guessed id would
+   quietly list nothing at all."
+  [port author]
+  (or (as-author-id author)
+      (tab-author port)
+      (throw (ex-info (str "No author to list. Pass --author with a Litteraturbanken "
+                           "author id or URL, or connect Epupp to a tab showing one.")
+                      {:port port}))))
+
+(defn- volume-report
+  "A volume's two report lines: which volume it is, and the next command for it."
+  [{:keys [title year pages url out banked?]}]
+  [(format "%6d  %-4s  %s" pages (or year "") title)
+   (str "        " (if banked?
+                     (str "banked \u2014 bb make-book --in " out)
+                     (str "to bank, open " url)))])
+
+(defn- report-catalog!
+  "Print the volumes with what to do with each."
+  [author volumes]
+  (println (format "%s \u2014 %d facsimile volumes, %d pages"
+                   author (count volumes) (reduce + (map :pages volumes))))
+  (println)
+  (println " pages  year  volume")
+  (doseq [v volumes, line (volume-report v)]
+    (println line))
+  (println)
+  (println "To bank one: open it in the tab Epupp is connected to, then `bb download-book`."))
+
+(defn list-titles
+  "Task entry: report an author's facsimile volumes and their page counts, so
+   banking a series is one download per volume rather than a hand-navigated hunt.
+
+   The author may be an id or any Litteraturbanken URL; given neither, we ask the
+   connected tab which author it is showing. Returns the volumes."
+  [{:keys [port author] :or {port 3339}}]
+  (let [id (resolve-author port author)
+        {:keys [volumes] display-name :author} (fetch-catalog! id)
+        volumes (mapv #(assoc % :banked? (fs/exists? (:out %))) volumes)]
+    (if (seq volumes)
+      (report-catalog! (or display-name id) volumes)
+      (println (format "No facsimile volumes at Litteraturbanken for %s." id)))
+    volumes))

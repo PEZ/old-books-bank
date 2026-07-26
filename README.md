@@ -110,10 +110,22 @@ as ordinary text, are stripped where they are unambiguous.
 
 ## Banking another book
 
-Open it in the reader, run the two tasks, then find its `--from`/`--skip` by
-skimming the generated Markdown. Adding a source other than Litteraturbanken
-means a new acquisition namespace beside `litteraturbanken.clj`; anything that
-can produce the EDN shape above renders for free.
+To see what else an author has, ask Litteraturbanken's catalog — no browser
+needed:
+
+```bash
+bb list-titles --author HedvigElisabetCharlotta   # an id, or any Litteraturbanken URL
+```
+
+It lists every facsimile volume with the number of pages a download will page
+through, marks the ones already banked, and prints the URL to open for the rest.
+With Epupp connected it takes the author from the tab, so plain `bb list-titles`
+usually does.
+
+Then open a volume in the reader, run the two tasks, and find its `--from`/`--skip`
+by skimming the generated Markdown. Adding a source other than Litteraturbanken
+means a new acquisition namespace beside `litteraturbanken.clj`; anything that can
+produce the EDN shape above renders for free.
 
 ## Scope
 

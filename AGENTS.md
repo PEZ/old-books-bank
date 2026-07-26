@@ -126,6 +126,26 @@ hangs until a human cancels it. If you ever set `js/window.location`, defer it:
 Prefer inspecting the live page over guessing at its structure. The reader's DOM
 is the source of truth about what a selector will match.
 
+### The catalog is plain HTTP
+
+Not everything about a book needs the reader. `list-titles` uses the site's own
+JSON API, the one the SPA itself calls:
+
+```
+/api/list_all/faksimil/<author-id>?exclude=text,parts,sourcedesc,errata,pages,content_vector,faksimil_sizes
+```
+
+It answers with one entry per title, including `endpagename` — the last page the
+reader's pager counts to, which is what a download loops over — and
+`startpagename`. Note that `page_count` is a *different* number: every scan,
+covers included.
+
+Finding it was a matter of asking the loaded page what it had already fetched,
+with `(js/performance.getEntriesByType "resource")`. Try that before scraping
+markup. Scraping is the worse option twice over here, because the server only
+prerenders the Angular templates for some User-Agents: a plain `http/get` of a
+catalog page comes back as an empty SPA shell, while curl gets a full one.
+
 ## Clojure conventions
 
 - Edit Clojure forms with structural editing tools, never plain text edits.
