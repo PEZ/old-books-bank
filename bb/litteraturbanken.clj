@@ -141,7 +141,10 @@
    only trustworthy answer to which page is on screen. `:page`, the pager, is
    derived from the location we set ourselves, so it reads as the target the
    instant we ask for it \u2014 before the reader has moved, and even when the reader
-   drops the page change entirely."
+   drops the page change entirely.
+
+   `:fp` hashes the entire text layer rather than its opening, because pages that
+   begin alike are common in a diary and pages that read alike are not."
   '(let [pt  (.-textContent (js/document.querySelector ".pages"))
          im  (js/document.querySelector "img.faksimil")
          src (if im (.-src im) "")
@@ -151,7 +154,7 @@
       :total (some-> (re-find #"\d+$" (or pt "")) js/parseInt)
       :shown (some-> (re-find #"_(\d+)\.jpe?g" src) second js/parseInt)
       :len   (count t)
-      :fp    (subs t 0 (min 60 (count t)))}))
+      :fp    (hash t)}))
 
 (def ^:private meta-form
   "Scittle form: the page's own account of which book it is showing."
@@ -204,7 +207,12 @@
    The pager is deliberately ignored. It answers from the location we set, so it
    agrees immediately, and a probe pair taken while the reader lags is both
    perfectly stable and perfectly stale: that is how a run of pages used to be
-   banked as copies of the one before it."
+   banked as copies of the one before it.
+
+   The fingerprint has to cover the whole page. When it was the opening 60
+   characters, two pages that began alike \u2014 a diary repeating its running header
+   and date \u2014 could never satisfy this, and were banked empty however long we
+   waited."
   [n banked-fp {:keys [shown len fp]} previous]
   (boolean (and (= shown n)
                 previous

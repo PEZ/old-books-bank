@@ -16,34 +16,32 @@
 
    The overlay's divs are not always printed lines: one line can arrive as
    several divs sharing a baseline, in an order that is not reading order, so
-   `merge-line-segments` rebuilds the lines before anything else reads them."
+   `merge-line-segments` rebuilds the lines before anything else reads them.
+
+   How wide a word space is cannot be a constant either. It depends on how the
+   volume was set, and on whether its OCR splits words at all, so `gap-profile`
+   measures it per book \u2014 recorded by `bb calibrate`, measured on the way in
+   otherwise."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
+            [clojure.pprint :as pp]
             [clojure.string :as str]))
 
 ;; ---------------------------------------------------------------- pure core
 
-(def default-gap-k
-  "A gap wider than this fraction of the type size is a word space; anything
-   narrower is the OCR having split a word.
-
-   The two populations sit far apart \u2014 roughly 1px against 4\u20138px at 6\u20139px type,
-   with nothing in between \u2014 so any threshold from 0.25 to 0.5 reads the same.
-   Scaling by type size is what makes one constant work across the book."
-  0.35)
-
 (defn join-frags
   "Read a line's text from its OCR fragments, inserting a space only where the
-   fragments stand too far apart to be a broken word."
-  ([frags] (join-frags frags default-gap-k))
-  ([frags k]
-   (->> (partition 2 1 frags)
-        (reduce (fn [acc [[_ left width size] [text left'] :as _pair]]
-                  (str acc
-                       (when (> (- left' (+ left width)) (* k size)) " ")
-                       text))
-                (or (ffirst frags) "")))))
+   fragments stand too far apart to be a broken word.
+
+   `k` belongs to the book, not to the project: see `gap-profile`."
+  [frags k]
+  (->> (partition 2 1 frags)
+       (reduce (fn [acc [[_ left width size] [text left']]]
+                 (str acc
+                      (when (> (- left' (+ left width)) (* k size)) " ")
+                      text))
+               (or (ffirst frags) ""))))
 
 (defn hydrate-line
   "Give a banked line the shape the layout functions read: its text, and the
@@ -88,6 +86,57 @@
         (mapv (fn [{:keys [top segments]}]
                 {:top top
                  :frags (into [] (mapcat :frags) (sort-by line-left segments))})))))
+
+(def tight-gap
+  "A gap this narrow, measured against the type size, cannot be a word space: it
+   is the OCR having split a word."
+  0.15)
+
+(def gap-k-for
+  "The word-space threshold each kind of text layer asks for.
+
+   `:whole` keeps words intact, so nearly every gap is a space and the threshold
+   has to sit below the narrowest of them. `:split` breaks words routinely, which
+   puts a second population of near-zero gaps beneath the spaces, and the
+   threshold belongs in the empty valley between the two."
+  {:whole 0.20 :split 0.40})
+
+(def split-ocr-share
+  "Above this share of too-narrow gaps, a book's text layer is the word-splitting
+   kind. The banked volumes sit at 0.1-0.9% or at 21-50%, so the line is drawn
+   across an empty middle."
+  0.05)
+
+(defn gap-sizes
+  "Every gap between adjacent fragments of these pages' printed lines, as a
+   fraction of the type size."
+  [pages]
+  (for [page pages
+        line (merge-line-segments (:lines page))
+        [[_ left width size] [_ left']] (partition 2 1 (:frags line))
+        :when (and left width size left' (pos? size))]
+    (double (/ (- left' (+ left width)) size))))
+
+(defn calibration-sample
+  "Enough of a book to measure how it is set: every seventh page carrying text,
+   capped. That is thousands of gaps, and quick to read."
+  [pages]
+  (->> pages (filter (comp seq :lines)) (take-nth 7) (take 40)))
+
+(defn gap-profile
+  "How a book treats word spaces: which kind of text layer it has, what share of
+   its gaps are too narrow to be spaces, and the threshold that follows.
+
+   One constant cannot serve every volume. The 0.35 this project began with reads
+   a word-splitting scan correctly, and closes a fifth of the spaces in a scan
+   that splits nothing \u2014 which is why the book is asked rather than told."
+  [pages]
+  (let [gaps (vec (gap-sizes (calibration-sample pages)))
+        share (if (seq gaps)
+                (/ (count (filter #(< % tight-gap) gaps)) (double (count gaps)))
+                0.0)
+        kind (if (< share split-ocr-share) :whole :split)]
+    {:kind kind :tight-share share :gap-k (gap-k-for kind)}))
 
 (defn- printed-lines
   "A page's printed lines: rebuilt from the overlay's divs, then read from their
@@ -468,21 +517,28 @@
     :complaint (str "was banked before OCR fragments were kept, so its word spacing "
                     "cannot be repaired")}])
 
-(defn- check-banked!
-  "Fail on a file this cannot render, naming the remedy."
-  [in data]
-  (when-let [{:keys [complaint]} (first (remove #((:holds? %) data) banked-book-checks))]
-    (throw (ex-info (str in " " complaint ". Re-run `bb download-book`.") {:in in}))))
+(defn- checked-book
+  "The banked book at `in`, or a failure naming the remedy."
+  [in]
+  (let [data (edn/read-string (slurp in))]
+    (when-let [{:keys [complaint]} (first (remove #((:holds? %) data) banked-book-checks))]
+      (throw (ex-info (str in " " complaint ". Re-run `bb download-book`.") {:in in})))
+    data))
 
 (defn read-book
   "Read a banked book, rebuilding its printed lines from the overlay's divs and
-   each line's text from its fragments."
-  ([in] (read-book in default-gap-k))
+   each line's text from its fragments.
+
+   Which gap counts as a word space is `k` when asked for, else what the book
+   recorded when it was calibrated, else measured from the book on the way in.
+   The returned `:book` carries whichever was used."
+  ([in] (read-book in nil))
   ([in k]
-   (let [data (edn/read-string (slurp in))]
-     (check-banked! in data)
-     (update data :pages
-             (fn [pages] (mapv #(update % :lines printed-lines k) pages))))))
+   (let [data (checked-book in)
+         k (or k (-> data :book :gap-k) (:gap-k (gap-profile (:pages data))))]
+     (-> data
+         (assoc-in [:book :gap-k] k)
+         (update :pages (fn [pages] (mapv #(update % :lines printed-lines k) pages)))))))
 
 (defn- banked-books
   "Every book banked in `data/`, in a stable order."
@@ -521,7 +577,7 @@
   "Render the EDN to Markdown, then to PDF and/or EPUB via pandoc."
   [opts]
   (let [in (or (:in opts) (missing-in!))
-        {:keys [book pages]} (read-book in (or (:gap-k opts) default-gap-k))
+        {:keys [book pages]} (read-book in (:gap-k opts))
         {:keys [out-dir] base :name fmt :format :as o} (merge (render-defaults in book) opts)
         md-path (str (fs/path out-dir (str base ".md")))
         markdown (book->markdown pages o)
@@ -531,7 +587,8 @@
                #{:pdf :epub})]
     (fs/create-dirs out-dir)
     (spit md-path markdown)
-    (println (format "Markdown: %s (%d chars)" md-path (count markdown)))
+    (println (format "Markdown: %s (%d chars, word space at %.2f of the type size)"
+                     md-path (count markdown) (double (:gap-k book))))
     (cond-> {:md md-path}
       (:pdf want)
       (assoc :pdf (let [out (str (fs/path out-dir (str base ".pdf")))]
@@ -544,6 +601,27 @@
       (assoc :epub (let [out (str (fs/path out-dir (str base ".epub")))]
                      (when (pandoc! [md-path "-o" out "--toc" "--toc-depth=1"])
                        out))))))
+
+(defn calibrate
+  "Task entry: measure how each banked book is set, and record in the book itself
+   which gap counts as a word space.
+
+   Rendering then needs no arguments. `--gap-k` still overrides the recorded
+   value, and a book that has none is measured on the way in regardless \u2014 this
+   only saves the measuring, and puts the number where it can be read.
+
+   Each book is reported before it is rewritten, because rewriting megabytes of
+   pretty-printed EDN takes noticeably longer than measuring it."
+  [opts]
+  (let [ins (if (:in opts) [(:in opts)] (banked-books))]
+    (when (empty? ins) (missing-in!))
+    (println " gap  layer   tight gaps  book")
+    (doseq [in ins]
+      (let [data (checked-book in)
+            {:keys [kind tight-share gap-k]} (gap-profile (:pages data))]
+        (println (format "%.2f  %-6s %8.1f%%   %s"
+                         gap-k (name kind) (* 100 tight-share) (fs/file-name in)))
+        (spit in (with-out-str (pp/pprint (assoc-in data [:book :gap-k] gap-k))))))))
 
 (defn make-book
   "Task entry: render one banked book, or every book on the shelf with `--all`.
@@ -566,11 +644,11 @@
    on screen and still be banked as nonsense. This is how to find those pages."
   [opts]
   (let [in (or (:in opts) (missing-in!))
-        {:keys [book pages]} (read-book in (or (:gap-k opts) default-gap-k))
+        {:keys [book pages]} (read-book in (:gap-k opts))
         scored (->> pages (map page-quality) (filter #(pos? (:words %))))
         total (reduce + (map :words scored))
         bad (reduce + (map :suspect scored))]
-    (println (format "%s — %d pages, %d of %d words read as OCR failure (%d%%)"
+    (println (format "%s \u2014 %d pages, %d of %d words read as OCR failure (%d%%)"
                      (or (:title book) in) (count scored) bad total
                      (if (pos? total) (int (* 100 (/ bad total))) 0)))
     (println)

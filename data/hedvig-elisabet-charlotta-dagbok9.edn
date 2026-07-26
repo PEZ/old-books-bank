@@ -9,6 +9,7 @@
   "https://litteraturbanken.se/författare/HedvigElisabetCharlotta/titlar/Dagbok9/sida/7/faksimil",
   :title-id "Dagbok9",
   :author-id "HedvigElisabetCharlotta",
+  :gap-k 0.2,
   :downloaded "2026-07-26T18:21:51.346076Z",
   :range [1 744]},
  :pages

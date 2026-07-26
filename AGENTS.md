@@ -33,14 +33,41 @@ ending in a nbsp, separated by whitespace in the markup. Reading a line's
 `textContent` therefore invents a space at every break — which is how an early
 version of this project produced text like `K onun gen`.
 
-The fix is geometric, and it is why fragments are banked rather than text. Gap
-widths are strongly bimodal: about 1px within a word against 4–8px between
-words, at 6–9px type. `join-frags` calls anything wider than `default-gap-k`
-(0.35) times the type size a space. Nothing sits near the boundary, so the
-constant is not delicate — tune it with `--gap-k` if a future scan disagrees.
+The fix is geometric, and it is why fragments are banked rather than text.
+`join-frags` calls a gap wider than `k` times the type size a space, and anything
+narrower a broken word.
 
 `read-book` hydrates each line through this, adding `:text`, `:left`, `:right`
 and `:size`, so everything downstream sees the shape it always did.
+
+### There is no universal word-space threshold
+
+This project ran on a single constant, 0.35, on the stated grounds that gaps are
+bimodal — 1px within a word against 4–8px between — with nothing near the
+boundary. That holds for some volumes and is badly wrong for others. Measured
+across ten banked books, the share of gaps too narrow to be spaces splits them
+into two families with nothing in between:
+
+| text layer | too-narrow gaps | books | threshold |
+|---|---|---|---|
+| splits words | 21–50% | *Fersenska mordet*, dagbok 3 | 0.40 |
+| keeps words whole | 0.1–0.9% | the other eight | 0.20 |
+
+Where the OCR does not break words, nearly every gap is a word space, and 0.35
+closes about a fifth of them: the volume reads with words run together, which is
+the symptom to recognise. Where it does break words, a low threshold shatters
+them instead — dagbok 3 at 0.15 turns 18% of its tokens into single letters.
+
+So the book is asked, not told: `gap-profile` measures the share and picks the
+threshold, `bb calibrate` records it as `:gap-k` in the book's own metadata, and
+`read-book` prefers, in order, `--gap-k`, the recorded value, then a fresh
+measurement. Re-run `bb calibrate` after banking a volume.
+
+Judge a change here by both failure modes at once. Tokens of 14 characters or
+more approximate words glued together, single-character tokens approximate words
+shattered; minimising their sum is what picked the two thresholds above. Neither
+proxy knows Swedish, where long compounds and one-letter words are both ordinary,
+so treat differences of one step (0.15 against 0.25) as noise rather than signal.
 
 ### Printed lines are not overlay divs
 

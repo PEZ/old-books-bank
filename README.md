@@ -115,8 +115,21 @@ A banked book is a single EDN file:
 
 Lines are stored as OCR *fragments*, because the text layer routinely splits a
 word across several of them. Their positions are what say where the real word
-boundaries are: a gap wider than a third of the type size is a space, anything
-narrower is a broken word. `make-book` reassembles the words on the way in.
+boundaries are: a wide gap is a space, a narrow one is a broken word.
+`make-book` reassembles the words on the way in.
+
+How wide is wide, though, varies by volume — it depends on how the book was set
+and on whether its OCR splits words at all. `bb calibrate` measures each banked
+book and records the threshold in the book itself:
+
+```bash
+bb calibrate            # or --in data/one-book.edn
+```
+
+Books whose OCR keeps words whole need a low threshold, because nearly every gap
+in them is a real word space; books whose OCR splits words need a high one, to
+avoid rebuilding the text as single letters. Rendering uses the recorded value,
+measures the book if there is none, and lets `--gap-k` override either.
 
 Footnotes are recognised by their smaller, tighter-set type at the foot of a
 page and emitted as proper footnotes, rather than being spliced into whatever
@@ -144,7 +157,8 @@ A whole author is one command, left to run unattended:
 
 ```bash
 bb bank-series --author HedvigElisabetCharlotta   # every volume, skipping banked ones
-bb make-book --all                               # render the shelf
+bb calibrate                                      # measure each book's word spacing
+bb make-book --all                                # render the shelf
 ```
 
 `bank-series` takes the tab from volume to volume itself, which costs a page load

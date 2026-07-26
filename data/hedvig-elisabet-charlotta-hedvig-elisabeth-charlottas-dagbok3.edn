@@ -9,6 +9,7 @@
   "https://litteraturbanken.se/författare/HedvigElisabetCharlotta/titlar/HedvigElisabethCharlottasDagbok3/sida/5/faksimil",
   :title-id "HedvigElisabethCharlottasDagbok3",
   :author-id "HedvigElisabetCharlotta",
+  :gap-k 0.4,
   :downloaded "2026-07-26T17:03:43.679751Z",
   :range [1 610]},
  :pages
