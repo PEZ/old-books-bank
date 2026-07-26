@@ -12,7 +12,11 @@
 
    Hyphenation is resolved by character class: a soft hyphen (U+00AD) is always
    a syllable break, while a plain '-' is a syllable break before a lowercase
-   letter and a genuine compound before an uppercase one (Holstein-Gottorpska)."
+   letter and a genuine compound before an uppercase one (Holstein-Gottorpska).
+
+   The overlay's divs are not always printed lines: one line can arrive as
+   several divs sharing a baseline, in an order that is not reading order, so
+   `merge-line-segments` rebuilds the lines before anything else reads them."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
@@ -52,6 +56,44 @@
            :left left0
            :right (when (and leftn widthn) (+ leftn widthn))
            :size size0)))
+
+(def baseline-tol
+  "Two overlay divs belong to one printed line when their tops agree to within
+   this many pixels. Segments of a line share a baseline to a fraction of a
+   pixel, while the closest distinct lines seen sit 5px apart, so there is room."
+  2.0)
+
+(defn- line-left
+  "Where a banked line starts, from its leftmost fragment."
+  [line]
+  (some-> line :frags first (nth 1)))
+
+(defn merge-line-segments
+  "Rebuild printed lines from the overlay's divs.
+
+   The OCR layer sometimes breaks one printed line into several divs sharing a
+   baseline, and their document order is not reading order — on one page the tops
+   run 507, 513, 531, 544 and then back to 531, 507. Grouping by baseline and
+   reading the segments left to right restores both the line and the order."
+  ([lines] (merge-line-segments lines baseline-tol))
+  ([lines tol]
+   (->> lines
+        (sort-by :top)
+        (reduce (fn [acc line]
+                  (if (and (seq acc)
+                           (<= (Math/abs (- (:top line) (:top (peek acc)))) tol))
+                    (conj (pop acc) (update (peek acc) :segments conj line))
+                    (conj acc {:top (:top line) :segments [line]})))
+                [])
+        (mapv (fn [{:keys [top segments]}]
+                {:top top
+                 :frags (into [] (mapcat :frags) (sort-by line-left segments))})))))
+
+(defn- printed-lines
+  "A page's printed lines: rebuilt from the overlay's divs, then read from their
+   fragments."
+  [lines k]
+  (mapv #(hydrate-line % k) (merge-line-segments lines)))
 
 (defn median [xs]
   (let [v (vec (sort xs))
@@ -372,6 +414,34 @@
                           [(parse-long a)]))))
             (str/split s #",")))))
 
+(defn suspect-word?
+  "Whether a word is one no printer set: a capital inside it, digits mixed among
+   letters, or not a vowel in it.
+
+   Punctuation is stripped before judging, words under three characters are left
+   alone as too short to tell, and all-capitals is left alone as ordinary
+   typography rather than failure."
+  [word]
+  (let [core (str/replace (or word "") #"^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$" "")]
+    (boolean
+     (and (>= (count core) 3)
+          (or (and (not= core (str/upper-case core))
+                   (re-find #"\p{L}\p{Lu}" core))
+              (and (re-find #"\p{L}" core) (re-find #"\p{N}" core))
+              (not (re-find #"(?i)[aeiouyåäö]" core)))))))
+
+(defn page-quality
+  "How much of a page's text reads as OCR failure rather than as words."
+  [{:keys [page lines]}]
+  (let [ws (->> lines
+                (mapcat #(str/split (or (:text %) "") #"\s+"))
+                (remove str/blank?))
+        bad (count (filter suspect-word? ws))]
+    {:page page
+     :words (count ws)
+     :suspect bad
+     :pct (if (seq ws) (int (* 100 (/ bad (count ws)))) 0)}))
+
 (defn book->markdown
   [pages {:keys [from to skip] :as meta}]
   (let [skipped (parse-ranges skip)
@@ -389,24 +459,30 @@
 
 ;; ------------------------------------------------------------ imperative shell
 
+(def ^:private banked-book-checks
+  "What a file has to be for rendering it to mean anything, and what to say when
+   it is not. Ordered: a later check may assume the earlier ones held."
+  [{:holds? (fn [data] (and (map? data) (vector? (:pages data))))
+    :complaint "does not look like a banked book; expected {:book {...} :pages [...]}"}
+   {:holds? (fn [data] (contains? (->> data :pages (mapcat :lines) first) :frags))
+    :complaint (str "was banked before OCR fragments were kept, so its word spacing "
+                    "cannot be repaired")}])
+
+(defn- check-banked!
+  "Fail on a file this cannot render, naming the remedy."
+  [in data]
+  (when-let [{:keys [complaint]} (first (remove #((:holds? %) data) banked-book-checks))]
+    (throw (ex-info (str in " " complaint ". Re-run `bb download-book`.") {:in in}))))
+
 (defn read-book
-  "Read a banked book, reconstructing each line's text from its fragments."
+  "Read a banked book, rebuilding its printed lines from the overlay's divs and
+   each line's text from its fragments."
   ([in] (read-book in default-gap-k))
   ([in k]
    (let [data (edn/read-string (slurp in))]
-     (when-not (and (map? data) (vector? (:pages data)))
-       (throw (ex-info (str in " does not look like a banked book; expected "
-                            "{:book {...} :pages [...]}. Re-run `bb download-book`.")
-                       {:in in})))
-     (let [sample (->> data :pages (mapcat :lines) first)]
-       (when-not (contains? sample :frags)
-         (throw (ex-info (str in " was banked before OCR fragments were kept, so its "
-                              "word spacing cannot be repaired. Re-run `bb download-book`.")
-                         {:in in}))))
+     (check-banked! in data)
      (update data :pages
-             (fn [pages]
-               (mapv #(update % :lines (fn [ls] (mapv (fn [l] (hydrate-line l k)) ls)))
-                     pages))))))
+             (fn [pages] (mapv #(update % :lines printed-lines k) pages))))))
 
 (defn- missing-in! []
   (let [found (when (fs/exists? "data") (map str (fs/glob "data" "*.edn")))]
@@ -468,3 +544,26 @@
   [opts]
   (let [{:keys [md pdf epub]} (generate! opts)]
     (println "Done." (str/join ", " (remove nil? [md pdf epub])))))
+
+(defn ocr-report
+  "Task entry: rank a banked book's pages by how much of their text reads as OCR
+   failure, so the worst can be checked against the facsimile.
+
+   The text layer is invisible in the reader, so a page can be perfectly legible
+   on screen and still be banked as nonsense. This is how to find those pages."
+  [opts]
+  (let [in (or (:in opts) (missing-in!))
+        {:keys [book pages]} (read-book in (or (:gap-k opts) default-gap-k))
+        scored (->> pages (map page-quality) (filter #(pos? (:words %))))
+        total (reduce + (map :words scored))
+        bad (reduce + (map :suspect scored))]
+    (println (format "%s — %d pages, %d of %d words read as OCR failure (%d%%)"
+                     (or (:title book) in) (count scored) bad total
+                     (if (pos? total) (int (* 100 (/ bad total))) 0)))
+    (println)
+    (println " page  words  suspect     %")
+    (doseq [p (->> scored (sort-by :suspect >) (take (or (:worst opts) 15)))]
+      (println (format "%5d  %5d  %7d  %4d" (:page p) (:words p) (:suspect p) (:pct p))))
+    (println)
+    (println "The reader shows the scan, not this text: check these pages against the facsimile.")
+    scored))

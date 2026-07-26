@@ -42,6 +42,23 @@ constant is not delicate — tune it with `--gap-k` if a future scan disagrees.
 `read-book` hydrates each line through this, adding `:text`, `:left`, `:right`
 and `:size`, so everything downstream sees the shape it always did.
 
+### Printed lines are not overlay divs
+
+The overlay sometimes breaks one printed line into several divs that share a
+baseline, and their document order is not reading order: on page 10 of *Fersenska
+mordet* the tops run 507, 513, 531, 544 and then back to 531, 507.
+
+Read naively, a handful of misread words becomes a cascade of one-word
+paragraphs and the middle of the page comes out scrambled — damage that reads as
+far worse than the 3% of words actually misread. `merge-line-segments` groups
+divs by baseline and reads the segments left to right. The 2px tolerance is safe
+because segments agree to a fraction of a pixel while the closest distinct lines
+sit 5px apart.
+
+It is rare and clustered: 4 pages of 52 in *Fersenska mordet*, 8 of 517 in dagbok
+1, and byte-identical output everywhere else. That comparison is the test to
+re-run if you touch the merge — a change that alters an unaffected page is wrong.
+
 ### Type size is noisy; footnotes need two signals
 
 Footnotes are set at the foot of the page in smaller, tighter-set type, and

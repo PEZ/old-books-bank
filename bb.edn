@@ -28,4 +28,9 @@
   make-book {:doc "Render a banked EDN to Markdown + PDF/EPUB via pandoc (opts: --in --from --to --skip --format pdf|epub|both --gap-k --out-dir --name --title --author --lang)"
              :task (book/make-book
                     (cli/parse-opts *command-line-args*
-                                    {:coerce {:from :int :to :int :gap-k :double}}))}}}
+                                    {:coerce {:from :int :to :int :gap-k :double}}))}
+
+  ocr-report {:doc "Rank a banked book's pages by how much reads as OCR failure (opts: --in --worst --gap-k)"
+              :task (book/ocr-report
+                     (cli/parse-opts *command-line-args*
+                                     {:coerce {:worst :int :gap-k :double}}))}}}

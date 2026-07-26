@@ -78,6 +78,21 @@ bb make-book --in data/hedvig-elisabet-charlotta-dagbok1.edn --from 11 --skip 21
 Title, author and output name otherwise come from the EDN itself, so a plain
 `--in` is usually enough. Run `bb tasks` for the full list.
 
+## Checking the OCR
+
+The text layer is invisible in the reader, so a page can be perfectly legible on
+screen and still be banked as nonsense — the scan is what you were reading, and
+nothing here can repair what the OCR never got right.
+
+```bash
+bb ocr-report --in data/hedvig-elisabet-charlotta-dagbok1.edn
+```
+
+That ranks the pages by how many words read as OCR failure — capitals mid-word,
+digits among letters, no vowels — so the worst can be checked against the
+facsimile. Printed registers and indexes score worst by some distance, ordinary
+prose pages barely register.
+
 ## Layout
 
 ```
