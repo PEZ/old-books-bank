@@ -20,7 +20,7 @@
                         (cli/parse-opts *command-line-args*
                                         {:coerce {:port :int :start :int :end :int :every :int}}))}
 
-  make-book {:doc "Render a downloaded EDN to Markdown + PDF/EPUB via pandoc (opts: --in --from --to --skip --format pdf|epub|both --out-dir --name --title --author --lang)"
+  make-book {:doc "Render a banked EDN to Markdown + PDF/EPUB via pandoc (opts: --in --from --to --skip --format pdf|epub|both --gap-k --out-dir --name --title --author --lang)"
              :task (book/make-book
                     (cli/parse-opts *command-line-args*
-                                    {:coerce {:from :int :to :int}}))}}}
+                                    {:coerce {:from :int :to :int :gap-k :double}}))}}}

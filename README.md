@@ -72,6 +72,7 @@ bb make-book --in data/hedvig-elisabet-charlotta-dagbok1.edn --from 11 --skip 21
 | `--from` / `--to` | First and last scan page to include |
 | `--skip` | Pages to drop, e.g. `21-32,478` (pandoc rebuilds the TOC from headings) |
 | `--format` | `pdf`, `epub`, or `both` (default) |
+| `--gap-k` | Word-space threshold as a fraction of type size (default `0.35`) |
 | `--title` / `--author` | Override what the download recorded |
 
 Title, author and output name otherwise come from the EDN itself, so a plain
@@ -92,8 +93,15 @@ A banked book is a single EDN file:
 
 ```clojure
 {:book  {:title "..." :author "..." :url "..." :page-count 517 ...}
- :pages [{:page 1 :lines [{:text "..." :top 120.0 :left 96.0 :right 502.0 :size 21.0}]}]}
+ :pages [{:page 1 :lines [{:top 120.0
+                           :frags [["Konun" 96.0 22.4 9.0]   ; [text left width size]
+                                   ["gen"  118.8 12.1 9.0]]}]}]}
 ```
+
+Lines are stored as OCR *fragments*, because the text layer routinely splits a
+word across several of them. Their positions are what say where the real word
+boundaries are: a gap wider than a third of the type size is a space, anything
+narrower is a broken word. `make-book` reassembles the words on the way in.
 
 ## Banking another book
 

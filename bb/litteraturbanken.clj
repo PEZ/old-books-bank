@@ -45,20 +45,12 @@
   (let [{:keys [vals]} (nrepl/eval-expr {:host "127.0.0.1" :port port :expr (pr-str form)})]
     (some-> vals first edn/read-string)))
 
-(defn normalize-ws
-  "Collapse the OCR layer's runs of whitespace (including nbsp) into single
-   spaces. Punctuation spacing and hyphenation are left alone for the
-   interpretation step."
-  [s]
-  (when s
-    (-> s (str/replace #"[\s\u00a0]+" " ") str/trim)))
-
 (defn clean-lines
-  "Normalize each line's text, dropping lines that carry no text."
+  "Drop fragments carrying no text, and lines left with no fragments."
   [lines]
   (->> lines
-       (map #(update % :text normalize-ws))
-       (remove #(str/blank? (:text %)))
+       (map #(update % :frags (fn [fs] (vec (remove (comp str/blank? first) fs)))))
+       (remove #(empty? (:frags %)))
        vec))
 
 (def ^:private translit
@@ -165,22 +157,26 @@
                    vec)}))
 
 (def ^:private read-form
-  "Scittle form: each overlay line's text plus the geometry of its word spans.
-   `right` is the last word's left edge plus its data-width."
-  '(let [px    (fn [s] (when (seq s) (js/parseFloat s)))
-         lines (js/document.querySelectorAll ".overlay > div > div")]
+  "Scittle form: each overlay line as its OCR fragments, `[text left width size]`.
+
+   The layer wraps fragments, not words \u2014 `Konungen` can arrive as `K`, `onun`,
+   `gen` \u2014 and separates them with markup whitespace, each ending in a nbsp. So
+   reading the line's textContent invents a space at every break. We keep each
+   fragment's own geometry instead and let the gaps say where the words are;
+   `book/join-frags` does the reading."
+  '(let [px (fn [s] (when (seq s) (js/parseFloat s)))]
      (mapv (fn [ln]
-             (let [ws (.querySelectorAll ln "span.w")
-                   n  (.-length ws)
-                   f  (when (pos? n) (aget ws 0))
-                   l  (when (pos? n) (aget ws (dec n)))]
-               {:text  (.-textContent ln)
-                :top   (some-> f .-style .-top px)
-                :left  (some-> f .-style .-left px)
-                :right (when l (+ (px (.. l -style -left))
-                                  (js/parseFloat (or (.getAttribute l "data-width") "0"))))
-                :size  (some-> f .-style .-fontSize px)}))
-           lines)))
+             (let [ws (.querySelectorAll ln "span.w")]
+               {:top (when (pos? (.-length ws))
+                       (px (.. (aget ws 0) -style -top)))
+                :frags (mapv (fn [w]
+                               [(-> (or (.-textContent w) "")
+                                    (.replace (js/RegExp. "[\\s\\u00a0]+" "g") ""))
+                                (px (.. w -style -left))
+                                (js/parseFloat (or (.getAttribute w "data-width") "0"))
+                                (px (.. w -style -fontSize))])
+                             ws)}))
+           (js/document.querySelectorAll ".overlay > div > div"))))
 
 (defn fetch-page!
   "Navigate the browser to page n, wait until it settles, return {:page :total :lines}.
@@ -217,9 +213,9 @@
        :book (book-meta raw total)})))
 
 (defn- report-page! [n end {:keys [lines timeout?]}]
-  (println (format "  page %d/%d  %d lines  %d chars%s"
+  (println (format "  page %d/%d  %d lines  %d fragments%s"
                    n end (count lines)
-                   (reduce + (map (comp count :text) lines))
+                   (reduce + (map (comp count :frags) lines))
                    (if timeout? "  \u26a0 TIMEOUT" ""))))
 
 (defn download-book!

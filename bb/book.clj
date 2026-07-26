@@ -20,6 +20,39 @@
 
 ;; ---------------------------------------------------------------- pure core
 
+(def default-gap-k
+  "A gap wider than this fraction of the type size is a word space; anything
+   narrower is the OCR having split a word.
+
+   The two populations sit far apart \u2014 roughly 1px against 4\u20138px at 6\u20139px type,
+   with nothing in between \u2014 so any threshold from 0.25 to 0.5 reads the same.
+   Scaling by type size is what makes one constant work across the book."
+  0.35)
+
+(defn join-frags
+  "Read a line's text from its OCR fragments, inserting a space only where the
+   fragments stand too far apart to be a broken word."
+  ([frags] (join-frags frags default-gap-k))
+  ([frags k]
+   (->> (partition 2 1 frags)
+        (reduce (fn [acc [[_ left width size] [text left'] :as _pair]]
+                  (str acc
+                       (when (> (- left' (+ left width)) (* k size)) " ")
+                       text))
+                (or (ffirst frags) "")))))
+
+(defn hydrate-line
+  "Give a banked line the shape the layout functions read: its text, and the
+   extent of the printed line."
+  [{:keys [frags] :as line} k]
+  (let [[_ left0 _ size0] (first frags)
+        [_ leftn widthn] (last frags)]
+    (assoc line
+           :text (join-frags frags k)
+           :left left0
+           :right (when (and leftn widthn) (+ leftn widthn))
+           :size size0)))
+
 (defn median [xs]
   (let [v (vec (sort xs))
         n (count v)]
@@ -167,11 +200,17 @@
           parts))
 
 (defn fix-spacing
-  "Repair the OCR layer's spacing around punctuation, and drop the placeholder
-   glyphs the OCR emits for characters it could not read."
+  "Repair the OCR layer's spacing around punctuation, and neutralize the marks
+   the OCR emits for characters it could not read: placeholder glyphs, which we
+   drop, and stray backslashes, which we keep but make literal.
+
+   A backslash is always a misread \u2014 the printed page has none \u2014 but repairing
+   it would mean guessing the letter, so it stays visible as the OCR error it
+   is. Left unescaped it would reach LaTeX as a control sequence."
   [s]
   (-> (or s "")
       (str/replace #"[\u25a0\u2666]" "")
+      (str/replace "\\" "\\\\")
       (str/replace #"\s+([,.;:!?»])" "$1")
       (str/replace #"([«(])\s+" "$1")
       (str/replace #"\s+\)" ")")
@@ -270,14 +309,23 @@
 ;; ------------------------------------------------------------ imperative shell
 
 (defn read-book
-  "Read a downloaded book: {:book {...} :pages [{:page :lines}]}."
-  [in]
-  (let [data (edn/read-string (slurp in))]
-    (when-not (and (map? data) (vector? (:pages data)))
-      (throw (ex-info (str in " does not look like a downloaded book; expected "
-                           "{:book {...} :pages [...]}. Re-run `bb download-book`.")
-                      {:in in})))
-    data))
+  "Read a banked book, reconstructing each line's text from its fragments."
+  ([in] (read-book in default-gap-k))
+  ([in k]
+   (let [data (edn/read-string (slurp in))]
+     (when-not (and (map? data) (vector? (:pages data)))
+       (throw (ex-info (str in " does not look like a banked book; expected "
+                            "{:book {...} :pages [...]}. Re-run `bb download-book`.")
+                       {:in in})))
+     (let [sample (->> data :pages (mapcat :lines) first)]
+       (when-not (contains? sample :frags)
+         (throw (ex-info (str in " was banked before OCR fragments were kept, so its "
+                              "word spacing cannot be repaired. Re-run `bb download-book`.")
+                         {:in in}))))
+     (update data :pages
+             (fn [pages]
+               (mapv #(update % :lines (fn [ls] (mapv (fn [l] (hydrate-line l k)) ls)))
+                     pages))))))
 
 (defn- missing-in! []
   (let [found (when (fs/exists? "data") (map str (fs/glob "data" "*.edn")))]
@@ -310,7 +358,7 @@
   "Render the EDN to Markdown, then to PDF and/or EPUB via pandoc."
   [opts]
   (let [in (or (:in opts) (missing-in!))
-        {:keys [book pages]} (read-book in)
+        {:keys [book pages]} (read-book in (or (:gap-k opts) default-gap-k))
         {:keys [out-dir] base :name fmt :format :as o} (merge (render-defaults in book) opts)
         md-path (str (fs/path out-dir (str base ".md")))
         markdown (book->markdown pages o)

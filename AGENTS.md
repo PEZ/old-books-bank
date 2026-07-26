@@ -20,10 +20,27 @@ The contract between the two stages:
 
 ```clojure
 {:book  {:title :author :contributors :url :author-id :title-id :page-count :range :downloaded}
- :pages [{:page 1 :lines [{:text "..." :top 120.0 :left 96.0 :right 502.0 :size 21.0}]}]}
+ :pages [{:page 1 :lines [{:top 120.0 :frags [["Konun" 96.0 22.4 9.0]    ; text left width size
+                                              ["gen"  118.8 12.1 9.0]]}]}]}
 ```
 
 Any acquisition namespace that emits this renders for free.
+
+### Lines are fragments, not words
+
+The OCR layer wraps *fragments*: `Konungen` can arrive as three spans, each
+ending in a nbsp, separated by whitespace in the markup. Reading a line's
+`textContent` therefore invents a space at every break — which is how an early
+version of this project produced text like `K onun gen`.
+
+The fix is geometric, and it is why fragments are banked rather than text. Gap
+widths are strongly bimodal: about 1px within a word against 4–8px between
+words, at 6–9px type. `join-frags` calls anything wider than `default-gap-k`
+(0.35) times the type size a space. Nothing sits near the boundary, so the
+constant is not delicate — tune it with `--gap-k` if a future scan disagrees.
+
+`read-book` hydrates each line through this, adding `:text`, `:left`, `:right`
+and `:size`, so everything downstream sees the shape it always did.
 
 ## The fast loop
 
