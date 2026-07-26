@@ -353,3 +353,86 @@
       (report-catalog! (or display-name id) volumes)
       (println (format "No facsimile volumes at Litteraturbanken for %s." id)))
     volumes))
+
+(defn try-eval
+  "`browser-eval`, but give up after `ms`.
+
+   An eval sent while the page-side REPL is gone is never answered rather than
+   refused, so asking plainly can wait forever. The waiting happens on a daemon
+   thread so a lost question cannot outlive the run either."
+  [port form ms]
+  (let [answer (promise)]
+    (doto (Thread. #(deliver answer (try (browser-eval port form)
+                                        (catch Exception _ ::failed))))
+      (.setDaemon true)
+      (.start))
+    (let [v (deref answer ms ::timeout)]
+      (when-not (#{::timeout ::failed} v) v))))
+
+(def ^:private goto-template
+  "Send the tab to another volume, deferred past this eval's own response: a
+   different volume is a fresh page load, which tears down the page-side REPL
+   mid-answer if we navigate inline."
+  '(js/setTimeout (fn [] (set! (.-location js/window) URL)) 50))
+
+(defn- goto-form [url]
+  (walk/postwalk-replace {'URL url} goto-template))
+
+(defn- await-reader
+  "The path the tab is on once it is reading `title-id` again, or nil if it never
+   gets there. Each question is asked with a deadline, because through the page
+   load there is nobody on the other side to answer it."
+  [port title-id {:keys [poll-ms tries ask-ms] :or {poll-ms 2000 tries 40 ask-ms 4000}}]
+  (loop [i 0]
+    (let [path (try-eval port '(js/decodeURIComponent js/window.location.pathname) ask-ms)]
+      (cond
+        (some-> path (str/includes? (str "/titlar/" title-id "/"))) path
+        (>= i tries) nil
+        :else (do (Thread/sleep poll-ms) (recur (inc i)))))))
+
+(defn goto-volume!
+  "Take the tab to a volume and wait for its reader to answer again."
+  [port {:keys [url title-id]} opts]
+  (try-eval port (goto-form url) 5000)
+  (await-reader port title-id opts))
+
+(defn- bank-volume!
+  "Bank one volume: take the tab there, then let `download-book!` read the page
+   count and the filename off the reader, exactly as banking a single book does."
+  [port {:keys [title title-id pages out] :as vol} opts]
+  (println (format "\n=== %s \u2014 %d pages \u2192 %s" title pages out))
+  (if-let [path (goto-volume! port vol opts)]
+    (do (println (str "  reader on " path))
+        (assoc (download-book! (assoc (select-keys opts [:every]) :port port))
+               :title title :title-id title-id))
+    (do (println "  the reader never came back; leaving this one unbanked")
+        {:title title :title-id title-id :out out :failed :navigation})))
+
+(defn- report-series!
+  "Close the run with what got banked, and name whatever did not."
+  [results]
+  (let [{done false failed true} (group-by (comp boolean :failed) results)]
+    (println (format "\nBanked %d volumes, %d pages."
+                     (count done) (reduce + 0 (keep :pages done))))
+    (doseq [{:keys [title failed]} failed]
+      (println (format "  unbanked: %s (%s)" title (name failed))))))
+
+(defn bank-series
+  "Task entry: bank every facsimile volume an author has, one after another.
+
+   Volumes already banked in `data/` are skipped unless `:force`, so a run that
+   stopped halfway continues the series instead of starting it over.
+
+   Each volume costs one page load and one reconnect wait, so this is slow by
+   nature: it is the unattended version of banking a shelf, not a fast one."
+  [{:keys [port author force] :or {port 3339} :as opts}]
+  (let [id (resolve-author port author)
+        {:keys [volumes] display-name :author} (fetch-catalog! id)
+        todo (cond->> volumes
+               (not force) (remove #(fs/exists? (:out %))))]
+    (println (format "%s \u2014 %d of %d volumes to bank, %d pages"
+                     (or display-name id) (count todo) (count volumes)
+                     (reduce + 0 (keep :pages todo))))
+    (let [results (mapv #(bank-volume! port % opts) todo)]
+      (report-series! results)
+      results)))

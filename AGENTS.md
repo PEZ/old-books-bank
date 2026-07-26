@@ -143,6 +143,25 @@ hangs until a human cancels it. If you ever set `js/window.location`, defer it:
 Prefer inspecting the live page over guessing at its structure. The reader's DOM
 is the source of truth about what a selector will match.
 
+### An unanswered eval is worse than a failed one
+
+While the page-side REPL is absent — mid page load, or before Epupp reconnects —
+an eval is not refused. Nobody answers it, and nothing times out. Two ways that
+bites:
+
+- The asking thread waits forever. Every browser call made while a reload is in
+  flight needs its own deadline; `try-eval` is that, on a daemon thread so a lost
+  question dies with the process.
+- A single lost eval parks the whole nREPL *session*, because a session runs
+  evaluations one at a time. Your next eval then looks hung too, and the
+  misleading conclusion is that the relay or the site broke. Check with a fresh
+  process (`bb -e ...`) before believing that; the relay is usually fine.
+
+So: never poll the browser from the long-lived editor REPL session. Polling
+belongs in a task process, where a stuck thread costs nothing and exits with the
+run. `bank-series` is the worked example — it crosses volumes, which *is* a full
+page load, and waits out the reconnect with `await-reader`.
+
 ### The catalog is plain HTTP
 
 Not everything about a book needs the reader. `list-titles` uses the site's own

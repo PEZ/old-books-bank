@@ -484,11 +484,17 @@
      (update data :pages
              (fn [pages] (mapv #(update % :lines printed-lines k) pages))))))
 
+(defn- banked-books
+  "Every book banked in `data/`, in a stable order."
+  []
+  (when (fs/exists? "data")
+    (vec (sort (map str (fs/glob "data" "*.edn"))))))
+
 (defn- missing-in! []
-  (let [found (when (fs/exists? "data") (map str (fs/glob "data" "*.edn")))]
+  (let [found (banked-books)]
     (throw (ex-info (str "Missing --in. Downloaded books: "
                          (if (seq found) (str/join ", " found) "none yet in data/"))
-                    {:found (vec found)}))))
+                    {:found found}))))
 
 (defn render-defaults
   "What the book file already knows about itself. CLI options override these.
@@ -540,10 +546,17 @@
                        out))))))
 
 (defn make-book
-  "Task entry."
+  "Task entry: render one banked book, or every book on the shelf with `--all`.
+
+   `--all` renders every page of every book, since which pages to skip is a
+   per-volume judgement: the way to see a freshly banked series end to end,
+   before pruning covers and plates volume by volume."
   [opts]
-  (let [{:keys [md pdf epub]} (generate! opts)]
-    (println "Done." (str/join ", " (remove nil? [md pdf epub])))))
+  (let [ins (if (:all opts) (banked-books) [(or (:in opts) (missing-in!))])]
+    (when (empty? ins) (missing-in!))
+    (doseq [in ins]
+      (let [{:keys [md pdf epub]} (generate! (assoc opts :in in))]
+        (println "Done." (str/join ", " (remove nil? [md pdf epub])))))))
 
 (defn ocr-report
   "Task entry: rank a banked book's pages by how much of their text reads as OCR

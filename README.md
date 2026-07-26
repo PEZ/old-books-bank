@@ -138,7 +138,20 @@ With Epupp connected it takes the author from the tab, so plain `bb list-titles`
 usually does.
 
 Then open a volume in the reader, run the two tasks, and find its `--from`/`--skip`
-by skimming the generated Markdown. Adding a source other than Litteraturbanken
+by skimming the generated Markdown.
+
+A whole author is one command, left to run unattended:
+
+```bash
+bb bank-series --author HedvigElisabetCharlotta   # every volume, skipping banked ones
+bb make-book --all                               # render the shelf
+```
+
+`bank-series` takes the tab from volume to volume itself, which costs a page load
+and a reconnect each time — slow, but resumable: volumes already in `data/` are
+skipped, so an interrupted run picks up where it stopped. `make-book --all`
+renders every page of every book, since which front matter to prune is a
+per-volume judgement best made from the rendered text. Adding a source other than Litteraturbanken
 means a new acquisition namespace beside `litteraturbanken.clj`; anything that can
 produce the EDN shape above renders for free.
 

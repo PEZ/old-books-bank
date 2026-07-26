@@ -20,12 +20,17 @@
                       (cli/parse-opts *command-line-args*
                                       {:coerce {:port :int}}))}
 
+  bank-series {:doc "Bank every facsimile volume an author has, volume by volume (opts: --author --port --every --force)"
+               :task (litteraturbanken/bank-series
+                      (cli/parse-opts *command-line-args*
+                                      {:coerce {:port :int :every :int}}))}
+
   download-book {:doc "Download the book open in the connected tab to EDN (opts: --port --start --end --out --every)"
                  :task (litteraturbanken/download
                         (cli/parse-opts *command-line-args*
                                         {:coerce {:port :int :start :int :end :int :every :int}}))}
 
-  make-book {:doc "Render a banked EDN to Markdown + PDF/EPUB via pandoc (opts: --in --from --to --skip --format pdf|epub|both --gap-k --out-dir --name --title --author --lang)"
+  make-book {:doc "Render a banked EDN to Markdown + PDF/EPUB via pandoc (opts: --in | --all --from --to --skip --format pdf|epub|both --gap-k --out-dir --name --title --author --lang)"
              :task (book/make-book
                     (cli/parse-opts *command-line-args*
                                     {:coerce {:from :int :to :int :gap-k :double}}))}
