@@ -1,0 +1,106 @@
+# Working on old-books-bank
+
+This repo turns OCR'd facsimile scans into EPUB and PDF. Read `README.md` first
+for what the tasks do; this file is about how to work on them.
+
+## The one structural idea
+
+Acquisition and interpretation are separate, and must stay that way.
+
+`bb/litteraturbanken.clj` talks to a live browser and is slow, non-reproducible,
+and hard to test. `bb/book.clj` is pure functions over a banked EDN file, and is
+fast, deterministic, and where nearly all the interesting logic lives.
+
+So: **never fix a text problem by re-downloading.** The EDN in `data/` holds each
+line's geometry precisely so that paragraph detection, chapter headings and
+hyphenation can be re-derived offline. If the output is wrong, the fix belongs
+in `book.clj`, and you can verify it in seconds against a banked book.
+
+The contract between the two stages:
+
+```clojure
+{:book  {:title :author :contributors :url :author-id :title-id :page-count :range :downloaded}
+ :pages [{:page 1 :lines [{:text "..." :top 120.0 :left 96.0 :right 502.0 :size 21.0}]}]}
+```
+
+Any acquisition namespace that emits this renders for free.
+
+## The fast loop
+
+Load `bb/book.clj` into a bb REPL and run the pure functions against a real
+book. This is the whole development cycle for rendering work:
+
+```clojure
+(def pages (:pages (book/read-book "data/hedvig-elisabet-charlotta-dagbok1.edn")))
+(book/running-head-patterns pages)
+(->> pages (drop 40) (take 2) book/book->blocks (map book/block->markdown))
+```
+
+Check a heuristic against the pages it should catch *and* the pages it should
+not. The scans corrupt every signal somewhere, so a rule that reads beautifully
+usually has counter-examples a few pages away — `chapter-numeral` exists because
+roman numerals come back as things like `vm .` and `Lxxm .`.
+
+## Reaching the browser
+
+Only needed when working on acquisition.
+
+```
+bb task --(nrepl client)--> relay :3339 --(websocket :3340)--> Epupp
+--> Scittle REPL in the reader tab
+```
+
+Start `bb browser-nrepl`, open the book's `faksimil` page, click Connect in the
+Epupp popup. Then `(litteraturbanken/browser-eval 3339 '(some form))` evaluates
+in the page.
+
+Browser code is written as **quoted Clojure forms**, serialized with `pr-str` at
+the edge inside `browser-eval`. Keep it that way — it reads and edits as code
+rather than as a string.
+
+### What runs over there
+
+[Scittle](https://github.com/babashka/scittle) (SCI in the browser), not
+ClojureScript and not Node. Direct DOM access via `js/` interop, most of
+`clojure.core`, real keywords, `^:async` functions with `await`. No npm, no
+requiring your own namespaces. Return data as the eval result rather than
+printing it — `prn` output is not reliably captured.
+
+### Navigation hangs the REPL
+
+The reader is an AngularJS SPA, so page changes are client-side and the REPL
+survives them — that is what makes page-by-page downloading possible. But a
+*full* page load tears down the REPL, and the eval never returns; the connection
+hangs until a human cancels it. If you ever set `js/window.location`, defer it:
+
+```clojure
+(js/setTimeout #(set! (.-location js/window) url) 50)
+```
+
+Prefer inspecting the live page over guessing at its structure. The reader's DOM
+is the source of truth about what a selector will match.
+
+## Clojure conventions
+
+- Edit Clojure forms with structural editing tools, never plain text edits.
+- Verify in the REPL before committing to code.
+- Pure core, imperative shell. Side effects and clock reads live in the task
+  entry points; everything they call should be a function of its arguments.
+- Definition order over forward declares.
+- Keep functions small enough that CodeScene stays quiet; `download-book!` was
+  split into `resolve-target` and `report-page!` for exactly this reason.
+
+## Epupp reference
+
+Epupp is the browser extension providing the REPL. Fuller docs live in
+[PEZ/my-epupp-hq](https://github.com/PEZ/my-epupp-hq):
+
+- [epupp-README.md](https://github.com/PEZ/my-epupp-hq/blob/HEAD/docs/epupp-README.md)
+  — userscripts, manifests, bundled libraries, script timing
+- [connecting-to-epupp.md](https://github.com/PEZ/my-epupp-hq/blob/HEAD/docs/connecting-to-epupp.md)
+  — connection setup and troubleshooting
+- [repl-fs-sync.md](https://github.com/PEZ/my-epupp-hq/blob/HEAD/docs/repl-fs-sync.md)
+  — the filesystem REPL API
+
+Source: [PEZ/epupp](https://github.com/PEZ/epupp). This repo uses only the REPL
+half of Epupp — it writes no userscripts.

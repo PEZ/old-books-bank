@@ -1,0 +1,11 @@
+# Rendered output. Regenerate with `bb make-book` — the EDN in data/ is the source.
+build/
+
+.DS_Store
+.cpcache
+.nrepl-port
+.lsp/cache/
+.clj-kondo/cache/
+.portal/
+.calva/
+!.calva/config.edn

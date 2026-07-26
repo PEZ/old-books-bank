@@ -1,0 +1,98 @@
+# old-books-bank
+
+Turn OCR'd facsimile scans of old books into readable EPUB and PDF.
+
+[Litteraturbanken](https://litteraturbanken.se) publishes scanned public-domain
+Swedish literature. Its reader shows one page image at a time with an invisible
+OCR text layer laid over it — good enough to read, awkward to *read through*.
+This project banks those pages and rebuilds them as ebooks.
+
+It works in two deliberately separate stages:
+
+**Download** drives the reader from a Babashka task through a live browser REPL,
+page by page, and stores each line's text *together with its geometry* — where
+on the page it sits, how far it is indented, where it ends.
+
+**Render** is pure functions over that EDN. The geometry is the only surviving
+record of the printed layout, so paragraphs, chapter headings and end-of-line
+hyphenation are all reconstructed from coordinates, then handed to pandoc.
+
+Keeping them apart matters: downloading needs a live browser and takes a while,
+while interpretation is cheap and pure. Heuristics can be refined and re-run
+endlessly without touching the network.
+
+## Requirements
+
+- [Babashka](https://babashka.org)
+- [pandoc](https://pandoc.org), plus a LaTeX with `xelatex` for PDF output
+  (xelatex is what handles the Swedish diacritics)
+- Chrome or Edge with the [Epupp](https://github.com/PEZ/epupp) extension
+
+## Quick start
+
+```bash
+bb browser-nrepl          # relay: nREPL 3339, websocket 3340
+```
+
+Open the book's `.../sida/1/faksimil` page, then click **Connect** in the Epupp
+popup (websocket port 3340). Now:
+
+```bash
+bb download-book          # whole book -> data/<author>-<title>.edn
+bb make-book --in data/<author>-<title>.edn
+```
+
+`download-book` needs no arguments: it asks the reader which book it is showing,
+takes the page count as the end of the run, and names the output file after the
+author and title in the URL.
+
+## Choosing what to render
+
+The download is faithful — covers, plates, blank leaves and the printed table of
+contents all come along. Which of those belong in the ebook is a per-volume
+judgement, so `make-book` takes it as arguments:
+
+```bash
+bb make-book --in data/hedvig-elisabet-charlotta-dagbok1.edn --from 11 --skip 21-32
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--from` / `--to` | First and last scan page to include |
+| `--skip` | Pages to drop, e.g. `21-32,478` (pandoc rebuilds the TOC from headings) |
+| `--format` | `pdf`, `epub`, or `both` (default) |
+| `--title` / `--author` | Override what the download recorded |
+
+Title, author and output name otherwise come from the EDN itself, so a plain
+`--in` is usually enough. Run `bb tasks` for the full list.
+
+## Layout
+
+```
+bb/
+  relay.clj            # browser nREPL relay
+  litteraturbanken.clj # acquisition: drive the reader, bank pages + geometry
+  book.clj             # interpretation: geometry -> Markdown -> PDF/EPUB
+data/                  # banked books, one EDN per volume (tracked)
+build/                 # rendered output (git-ignored, regenerate any time)
+```
+
+A banked book is a single EDN file:
+
+```clojure
+{:book  {:title "..." :author "..." :url "..." :page-count 517 ...}
+ :pages [{:page 1 :lines [{:text "..." :top 120.0 :left 96.0 :right 502.0 :size 21.0}]}]}
+```
+
+## Banking another book
+
+Open it in the reader, run the two tasks, then find its `--from`/`--skip` by
+skimming the generated Markdown. Adding a source other than Litteraturbanken
+means a new acquisition namespace beside `litteraturbanken.clj`; anything that
+can produce the EDN shape above renders for free.
+
+## Scope
+
+Public-domain works only. Litteraturbanken's facsimiles are published as such,
+but check the edition — an old text can carry a modern editor's apparatus that
+is still in copyright.

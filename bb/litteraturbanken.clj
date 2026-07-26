@@ -1,0 +1,252 @@
+(ns litteraturbanken
+  "Download an OCR'd Litteraturbanken facsimile book, page by page, via the
+   Epupp browser nREPL relay, into an EDN file shaped
+
+     {:book  {:title :author :contributors :url :page-count ...}
+      :pages [{:page 1 :lines [...]} ...]}
+
+   The book asks the reader which volume it is, so a download needs no
+   arguments: the page count bounds the run, and the author and title in the
+   URL name the output file. The `:book` map then travels with the pages, so
+   rendering can title the PDF without being told.
+
+   Inception: bb task --(nrepl client)--> relay :3339 --(websocket)--> browser
+   Scittle REPL in the Litteraturbanken reader tab.
+
+   The reader is an AngularJS SPA; navigation is client-side, so the browser
+   REPL survives page changes. We drive Angular's $location to jump to a page,
+   poll until it settles, then read the invisible OCR text layer (.overlay).
+
+   We capture per-line *geometry*, not just text. The overlay's word spans carry
+   `top`/`left`/`font-size` and `data-width`, which is the only record of the
+   printed page's layout:
+
+     - `left` above the page's baseline margin  => paragraph indent
+     - `right` well short of the text block     => paragraph-final line
+     - an outsized gap after the first line     => running header
+
+   Text alone loses all of that, so acquisition keeps it and interpretation
+   happens offline (pure functions over the EDN), letting us refine the
+   heuristics without re-downloading the book.
+
+   Browser code is written as quoted Clojure forms and serialized with `pr-str`
+   at the edge (`browser-eval`), so it reads and edits like normal code."
+  (:require [babashka.fs :as fs]
+            [babashka.nrepl-client :as nrepl]
+            [clojure.edn :as edn]
+            [clojure.pprint :as pp]
+            [clojure.string :as str]
+            [clojure.walk :as walk]))
+
+(defn browser-eval
+  "Serialize a Scittle `form` with pr-str, send it through the relay to the
+   browser, and read the EDN result."
+  [port form]
+  (let [{:keys [vals]} (nrepl/eval-expr {:host "127.0.0.1" :port port :expr (pr-str form)})]
+    (some-> vals first edn/read-string)))
+
+(defn normalize-ws
+  "Collapse the OCR layer's runs of whitespace (including nbsp) into single
+   spaces. Punctuation spacing and hyphenation are left alone for the
+   interpretation step."
+  [s]
+  (when s
+    (-> s (str/replace #"[\s\u00a0]+" " ") str/trim)))
+
+(defn clean-lines
+  "Normalize each line's text, dropping lines that carry no text."
+  [lines]
+  (->> lines
+       (map #(update % :text normalize-ws))
+       (remove #(str/blank? (:text %)))
+       vec))
+
+(def ^:private translit
+  {\å "a" \ä "a" \ö "o" \Å "a" \Ä "a" \Ö "o"
+   \é "e" \è "e" \ü "u" \ø "o" \æ "ae" \ß "ss"})
+
+(defn slug
+  "Filename-safe stem: split CamelCase, fold Nordic letters to ASCII, kebab-case."
+  [s]
+  (let [split (str/replace (or s "") #"(?<=[a-z0-9])(?=[A-Z])" "-")
+        ascii (apply str (map #(get translit % %) split))]
+    (-> ascii
+        str/lower-case
+        (str/replace #"[^a-z0-9]+" "-")
+        (str/replace #"^-+|-+$" ""))))
+
+(defn book-slug
+  "Filename stem from a reader path, e.g.
+
+     /f\u00f6rfattare/HedvigElisabetCharlotta/titlar/Dagbok1/sida/11/faksimil
+     => hedvig-elisabet-charlotta-dagbok1
+
+   Matched on the segment preceding `/titlar/`, so it does not depend on how
+   `f\u00f6rfattare` happens to be encoded."
+  [path]
+  (let [[_ author title] (re-find #"/([^/]+)/titlar/([^/]+)" (or path ""))]
+    (not-empty (str/join "-" (remove str/blank? [(slug author) (slug title)])))))
+
+(defn clean-title
+  "The work's own title, out of the reader's document title:
+
+     \u201dFersenska mordet\u201d sida 2 faksimil | Litteraturbanken
+     => Fersenska mordet
+
+   The site's decorative quotes go; any the title itself carries survive,
+   because only a matched outer pair is stripped."
+  [doc-title]
+  (-> (or doc-title "")
+      (str/replace #"\s*\|[^|]*$" "")
+      (str/replace #"\s+sida\s+\d+\b.*$" "")
+      str/trim
+      (str/replace #"^([\u201d\u201c\"'])(.*)\1$" "$2")
+      str/trim
+      not-empty))
+
+(defn book-meta
+  "The book's identity as the reader page reports it.
+
+   `people` holds every bare `/f\u00f6rfattare/{id}` link on the page, which is how
+   the volume's author and its editors both appear. The one whose id matches the
+   URL is the author; the rest are contributors."
+  [{:keys [url path doc-title people]} total]
+  (let [[_ author-id title-id] (re-find #"/([^/]+)/titlar/([^/]+)" (or path ""))
+        by-id (into {} (map (juxt :id :name)) people)]
+    {:title (clean-title doc-title)
+     :author (get by-id author-id)
+     :contributors (vec (remove #(= (:id %) author-id) people))
+     :author-id author-id
+     :title-id title-id
+     :url url
+     :page-count total}))
+
+(def ^:private nav-template
+  "Scittle form that drives Angular's $location to page `PAGE` (book-agnostic,
+   deriving the target from the current path), returning the new path."
+  '(let [inj    (.injector (js/angular.element js/document.body))
+         loc    (.get inj "$location")
+         rs     (.get inj "$rootScope")
+         target (.replace (.path loc) #"/sida/\d+/" (str "/sida/" PAGE "/"))]
+     (.path loc target)
+     (.$apply rs)
+     target))
+
+(defn- nav-form [n]
+  (walk/postwalk-replace {'PAGE n} nav-template))
+
+(def ^:private probe-form
+  "Scittle form: current pager number, total, overlay length + fingerprint."
+  '(let [pt (.-textContent (js/document.querySelector ".pages"))
+         ov (js/document.querySelector ".overlay")
+         t  (if ov (.-textContent ov) "")]
+     {:page  (some-> (re-find #"^\d+" (or pt "")) js/parseInt)
+      :total (some-> (re-find #"\d+$" (or pt "")) js/parseInt)
+      :len   (count t)
+      :fp    (subs t 0 (min 60 (count t)))}))
+
+(def ^:private meta-form
+  "Scittle form: the page's own account of which book it is showing."
+  '(let [txt (fn [el] (-> (or (.-textContent el) "")
+                          (.replace (js/RegExp. "[\\s\\u00a0]+" "g") " ")
+                          .trim))
+         path (js/decodeURIComponent js/window.location.pathname)]
+     {:url (str js/window.location.origin path)
+      :path path
+      :doc-title js/document.title
+      :people (->> (js/document.querySelectorAll "a[href*='rfattare/']")
+                   (keep (fn [a]
+                           (let [href (js/decodeURIComponent (or (.getAttribute a "href") ""))
+                                 m (.match href (js/RegExp. "^/[^/]+/([^/?#]+)$"))
+                                 nm (txt a)]
+                             (when (and m (seq nm))
+                               {:id (aget m 1) :name nm}))))
+                   distinct
+                   vec)}))
+
+(def ^:private read-form
+  "Scittle form: each overlay line's text plus the geometry of its word spans.
+   `right` is the last word's left edge plus its data-width."
+  '(let [px    (fn [s] (when (seq s) (js/parseFloat s)))
+         lines (js/document.querySelectorAll ".overlay > div > div")]
+     (mapv (fn [ln]
+             (let [ws (.querySelectorAll ln "span.w")
+                   n  (.-length ws)
+                   f  (when (pos? n) (aget ws 0))
+                   l  (when (pos? n) (aget ws (dec n)))]
+               {:text  (.-textContent ln)
+                :top   (some-> f .-style .-top px)
+                :left  (some-> f .-style .-left px)
+                :right (when l (+ (px (.. l -style -left))
+                                  (js/parseFloat (or (.getAttribute l "data-width") "0"))))
+                :size  (some-> f .-style .-fontSize px)}))
+           lines)))
+
+(defn fetch-page!
+  "Navigate the browser to page n, wait until it settles, return {:page :total :lines}.
+   Settled = pager shows n AND overlay fingerprint stable across two probes."
+  [port n {:keys [poll-ms max-polls] :or {poll-ms 150 max-polls 60}}]
+  (browser-eval port (nav-form n))
+  (loop [i 0 prev nil]
+    (Thread/sleep poll-ms)
+    (let [{:keys [page total len fp] :as cur} (browser-eval port probe-form)
+          settled? (and (= page n) prev (= (:len prev) len) (= (:fp prev) fp))]
+      (cond
+        settled? {:page n :total total :lines (clean-lines (browser-eval port read-form))}
+        (>= i max-polls) {:page n :total total :timeout? true
+                          :lines (clean-lines (browser-eval port read-form))}
+        :else (recur (inc i) cur)))))
+
+(defn- write-edn! [out data]
+  (some-> (fs/parent out) fs/create-dirs)
+  (spit out (with-out-str (pp/pprint data))))
+
+(defn- resolve-target
+  "Fill in what only the live reader can supply: how many pages this book has,
+   who wrote it, and a filename derived from the author and title in its URL."
+  [port {:keys [end out]}]
+  (let [{:keys [total]} (browser-eval port probe-form)]
+    (when-not total
+      (throw (ex-info (str "Could not read the reader's page count. Is the tab on a "
+                           "Litteraturbanken faksimil page, with Epupp connected?")
+                      {:port port})))
+    (let [raw (browser-eval port meta-form)]
+      {:total total
+       :end (or end total)
+       :out (or out (str "data/" (or (book-slug (:path raw)) "book") ".edn"))
+       :book (book-meta raw total)})))
+
+(defn- report-page! [n end {:keys [lines timeout?]}]
+  (println (format "  page %d/%d  %d lines  %d chars%s"
+                   n end (count lines)
+                   (reduce + (map (comp count :text) lines))
+                   (if timeout? "  \u26a0 TIMEOUT" ""))))
+
+(defn download-book!
+  "Loop pages start..end, collecting {:page :lines}, checkpointing every `every`
+   pages, writing the final EDN vector to `out`. Returns {:pages :out}.
+
+   `end` defaults to the page count the reader reports, and `out` to a name
+   derived from the author and title in the reader's URL, so downloading a
+   different book needs no arguments at all."
+  [{:keys [port start every] :or {port 3339 start 1 every 20} :as opts}]
+  (let [{:keys [total end out book]} (resolve-target port opts)
+        book (assoc book :range [start end] :downloaded (str (java.time.Instant/now)))
+        save! (fn [acc] (write-edn! out {:book book :pages acc}))]
+    (println (format "Downloading %s \u2014 pages %d\u2013%d of %d \u2192 %s"
+                     (or (:title book) "book") start end total out))
+    (loop [n start acc []]
+      (if (> n end)
+        (do (save! acc)
+            (println (format "Done. %d pages \u2192 %s" (count acc) out))
+            {:pages (count acc) :out out :book book})
+        (let [page (fetch-page! port n {})
+              acc' (conj acc {:page n :lines (:lines page)})]
+          (report-page! n end page)
+          (when (zero? (mod n every)) (save! acc'))
+          (recur (inc n) acc'))))))
+
+(defn download
+  "Task entry: parse CLI opts and download."
+  [opts]
+  (download-book! opts))
