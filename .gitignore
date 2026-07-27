@@ -9,3 +9,4 @@ build/
 .portal/
 .calva/
 !.calva/config.edn
+.joyride/mcp-server/port
