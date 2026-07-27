@@ -16,6 +16,11 @@ line's geometry precisely so that paragraph detection, chapter headings and
 hyphenation can be re-derived offline. If the output is wrong, the fix belongs
 in `book.clj`, and you can verify it in seconds against a banked book.
 
+The exception is a *banking* fault. Pages that came back stale, duplicated or
+empty hold no geometry to re-derive, so only a fresh download repairs them. The
+distinct-page count every download prints is how to tell the two kinds of problem
+apart before choosing where to look — see **The pager is not evidence**.
+
 The contract between the two stages:
 
 ```clojure
@@ -122,6 +127,16 @@ not. The scans corrupt every signal somewhere, so a rule that reads beautifully
 usually has counter-examples a few pages away — `chapter-numeral` exists because
 roman numerals come back as things like `vm .` and `Lxxm .`.
 
+Acquisition has a cheap loop of its own: bank a slice somewhere harmless and read
+the summary.
+
+```bash
+bb download-book --start 255 --end 265 --out /tmp/probe.edn
+```
+
+The line it ends with — pages, with text, distinct — is the regression test for
+anything touching page navigation, and it leaves `data/` alone.
+
 ## Reaching the browser
 
 Only needed when working on acquisition.
@@ -169,6 +184,35 @@ hangs until a human cancels it. If you ever set `js/window.location`, defer it:
 
 Prefer inspecting the live page over guessing at its structure. The reader's DOM
 is the source of truth about what a selector will match.
+
+### The pager is not evidence
+
+The reader answers *which page are you showing?* two ways, and only one is true.
+The pager in `.pages` is derived from the Angular location we set ourselves, so it
+reads as the target the moment we ask: measured across twelve pages it matched at
+poll 0, while the facsimile image caught up at poll 1. And the reader drops a page
+change now and then — from the REPL exactly as from a mouse, where a human
+clicking *next* sometimes needs several goes. The pager still says yes.
+
+Trust the image instead. `img.faksimil`'s src ends `..._0260.jpeg`, and that
+number is the page on screen. `fresh?` requires it, plus a text layer that has
+stopped changing and is not still the text just banked, and `fetch-page!` re-sends
+the navigation every 20 polls to unstick a dropped change.
+
+This matters because a stale read is silent. Believing the pager, an earlier
+version banked whatever happened to be on screen: dagbok 1 came back as 506 pages
+of text carrying 113 distinct pages, in runs of up to 13, and its PDF read as a
+book until someone counted. Every download therefore ends with pages-with-text
+against distinct pages. If those differ, the reader was serving pages it had
+already served.
+
+Fingerprint the whole text layer, never its opening. While `:fp` was the first 60
+characters, two pages that began alike — a diary repeating its running header and
+date — could never satisfy *differs from the page before*, so they were polled to
+exhaustion and banked empty; pages 260 and 261 of dagbok 5 did exactly that,
+twice, before `:fp` became a hash of the full text. Pages that genuinely never
+render are banked empty and reported as stale, which is the honest outcome: a
+visible gap beats an invisible duplicate.
 
 ### An unanswered eval is worse than a failed one
 
