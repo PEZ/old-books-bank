@@ -174,9 +174,25 @@ bb make-book --all                                # render the shelf
 and a reconnect each time — slow, but resumable: volumes already in `data/` are
 skipped, so an interrupted run picks up where it stopped. `make-book --all`
 renders every page of every book, since which front matter to prune is a
-per-volume judgement best made from the rendered text. Adding a source other than Litteraturbanken
-means a new acquisition namespace beside `litteraturbanken.clj`; anything that can
-produce the EDN shape above renders for free.
+per-volume judgement best made from the rendered text.
+
+To concatenate several volumes into one Markdown / PDF / EPUB — for example all
+of Hedvig's diaries in the order they appear on her author page — write a small
+recipe under `series/` and render it:
+
+```bash
+bb make-series --series series/hedvig-dagbocker.edn --format epub
+```
+
+The recipe names the Litteraturbanken author and an optional title `:match`
+(substring). Volume order always comes from the live catalog; optional
+`:volumes` is a map of catalog title-id → `{:from :to :skip}` for the same
+pruning `make-book` does per volume. Each volume becomes a `#` heading so the
+combined TOC nests chapters underneath.
+
+Adding a source other than Litteraturbanken means a new acquisition namespace
+beside `litteraturbanken.clj`; anything that can produce the EDN shape above
+renders for free.
 
 ## Scope
 

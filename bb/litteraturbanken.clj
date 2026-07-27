@@ -42,7 +42,8 @@
             [clojure.edn :as edn]
             [clojure.pprint :as pp]
             [clojure.string :as str]
-            [clojure.walk :as walk]))
+            [clojure.walk :as walk]
+            [book]))
 
 (defn browser-eval
   "Serialize a Scittle `form` with pr-str, send it through the relay to the
@@ -508,3 +509,91 @@
     (let [results (mapv #(bank-volume! port % opts) todo)]
       (report-series! results)
       results)))
+
+(defn load-series-recipe
+  "Read a series recipe EDN map from `path`."
+  [path]
+  (let [data (edn/read-string (slurp path))]
+    (when-not (map? data)
+      (throw (ex-info (str path " is not a series recipe map.") {:path path :data data})))
+    data))
+
+(defn- title-matches?
+  "Whether `title` contains `match` (case-insensitive). A blank match keeps all."
+  [title match]
+  (or (str/blank? match)
+      (str/includes? (str/lower-case (str title))
+                     (str/lower-case (str match)))))
+
+(defn resolve-series-volumes
+  "Catalog volumes for a recipe, in Litteraturbanken index order, with per-volume
+   prune opts merged in.
+
+   The recipe names an `:author` (Litteraturbanken id) and optional `:match`
+   (substring of the catalog title). Optional `:volumes` is a map from catalog
+   `title-id` to `{:from :to :skip}` overrides — not the volume list itself.
+   Order always comes from the live catalog.
+
+   Each result is ready for `book/generate-series!`: `:in`, `:title`, and any
+   prune keys. Missing banked files are collected and reported as one error."
+  [{:keys [author match] overrides :volumes :or {overrides {}} :as recipe}]
+  (when (str/blank? author)
+    (throw (ex-info "Series recipe needs :author (a Litteraturbanken author id)."
+                    {:recipe recipe})))
+  (when-not (map? overrides)
+    (throw (ex-info "Recipe :volumes must be a map of title-id → {:from :to :skip}."
+                    {:volumes overrides})))
+  (let [{catalog-volumes :volumes author-name :author}
+        (fetch-catalog! author)
+        selected (filterv #(title-matches? (:title %) match) catalog-volumes)
+        resolved (mapv (fn [{:keys [title-id title out]}]
+                         (merge {:in out :title title :title-id title-id}
+                                (get overrides title-id)))
+                       selected)
+        missing (vec (remove #(fs/exists? (:in %)) resolved))]
+    (when (empty? selected)
+      (throw (ex-info (str "No catalog volumes matched"
+                           (if (str/blank? match) "." (str " match " (pr-str match) "."))
+                           " Try `bb list-titles --author " author "`.")
+                      {:author author :match match
+                       :titles (mapv :title catalog-volumes)})))
+    (when (seq missing)
+      (throw (ex-info (str "Series needs banked volumes still missing from data/: "
+                           (str/join ", " (map :title missing))
+                           ". Bank with `bb bank-series --author " author "`.")
+                      {:missing (mapv #(select-keys % [:title :in :title-id]) missing)})))
+    {:author-name author-name
+     :volumes resolved}))
+
+(defn make-series
+  "Task entry: render a series recipe to one Markdown + PDF/EPUB.
+
+   The recipe (see `series/hedvig-dagbocker.edn`) chooses the author and an
+   optional title match; the catalog supplies volume order. CLI opts override
+   recipe fields for output (`:format`, `:out-dir`, `:title`, `:name`, …)."
+  [{:keys [series] :as opts}]
+  (when (str/blank? series)
+    (throw (ex-info "Missing --series path to a recipe EDN (e.g. series/hedvig-dagbocker.edn)."
+                    {:opts opts})))
+  (let [recipe (load-series-recipe series)
+        {:keys [author-name volumes]} (resolve-series-volumes recipe)
+        series-opts (merge {:lang "sv" :format "both" :out-dir "build"
+                            :name (or (:name recipe)
+                                      (str (slug (:author recipe)) "-series"))
+                            :title (:title recipe)
+                            :author (or (:author-name recipe) author-name)}
+                           (dissoc recipe :volumes :author :match :author-name)
+                           (dissoc opts :series)
+                           {:volumes volumes})]
+    (println (format "%s — %d volumes in catalog order"
+                     (:title series-opts) (count volumes)))
+    (doseq [{:keys [title from to skip]} volumes]
+      (println (format "  %s%s"
+                       title
+                       (cond-> ""
+                         from (str " from " from)
+                         to (str " to " to)
+                         skip (str " skip " skip)))))
+    (let [{:keys [md pdf epub]} (book/generate-series! series-opts)]
+      (println "Done." (str/join ", " (remove nil? [md pdf epub])))
+      {:md md :pdf pdf :epub epub :volumes volumes})))

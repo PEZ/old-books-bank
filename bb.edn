@@ -35,6 +35,10 @@
                     (cli/parse-opts *command-line-args*
                                     {:coerce {:from :int :to :int}}))}
 
+  make-series {:doc "Render a series recipe to one Markdown + PDF/EPUB in catalog order (opts: --series --format pdf|epub|both --out-dir --name --title --author --lang)"
+               :task (litteraturbanken/make-series
+                      (cli/parse-opts *command-line-args* {}))}
+
   ocr-report {:doc "Rank a banked book's pages by how much reads as OCR failure (opts: --in --worst)"
               :task (book/ocr-report
                      (cli/parse-opts *command-line-args*

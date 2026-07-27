@@ -1,0 +1,9 @@
+;; Concatenated render of Hedvig Elisabeth Charlottas dagböcker.
+;; Volume order comes from Litteraturbanken's author catalog; :match keeps only
+;; the diaries. Optional :volumes maps catalog title-id → {:from :to :skip}.
+{:title "Hedvig Elisabeth Charlottas dagböcker"
+ :author "HedvigElisabetCharlotta"
+ :match "dagbok"
+ :name "hedvig-elisabet-charlotta-dagbocker"
+ :lang "sv"
+ :volumes {}}
