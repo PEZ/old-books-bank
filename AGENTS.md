@@ -39,40 +39,129 @@ ending in a nbsp, separated by whitespace in the markup. Reading a line's
 version of this project produced text like `K onun gen`.
 
 The fix is geometric, and it is why fragments are banked rather than text.
-`join-frags` calls a gap wider than `k` times the type size a space, and anything
-narrower a broken word.
+`join-frags` takes a width in pixels and calls every wider gap a space;
+`space-threshold` and `page-threshold` are where that width is decided.
 
 `read-book` hydrates each line through this, adding `:text`, `:left`, `:right`
 and `:size`, so everything downstream sees the shape it always did.
 
-### There is no universal word-space threshold
+### A word space is a per-line width, not a per-book constant
 
-This project ran on a single constant, 0.35, on the stated grounds that gaps are
-bimodal — 1px within a word against 4–8px between — with nothing near the
-boundary. That holds for some volumes and is badly wrong for others. Measured
-across ten banked books, the share of gaps too narrow to be spaces splits them
-into two families with nothing in between:
+This project ran first on one constant across all books, then on one per book,
+chosen from how often its gaps came back too narrow to be spaces. Both are
+wrong for the same reason: the type is justified. The compositor stretches and
+shrinks the word spaces on every line to reach the right margin, while the gaps
+*inside* a word the OCR split stay narrow whatever the line does.
 
-| text layer | too-narrow gaps | books | threshold |
+Measured on dagbok 3, the word-space width runs from 0.38 to 1.13 of the type
+size between the 1st and 99th percentile of lines, and the split width sits at
+0.09 to 0.15. Any single threshold has to clear the widest split and duck under
+the narrowest space; over a volume those bands overlap, and within one line they
+almost never do.
+
+A second thing was making it worse. Normalizing a gap by the `size` the OCR
+reports for the fragment to its left destroys the separation it was meant to
+create: `size` is an integer that swings by half again within one printed line —
+one line reports 4, 5, 6 and 7 for the same type — so in raw pixels a line reads
+`2.7 6.4 2.1 1.9 5.2 1.5 1.3 5.3`, cleanly bimodal, and normalized it reads
+`0.68 0.91 0.42 0.27 0.74 0.11 0.13 0.55`, not bimodal at all. A printed line is
+one type size by definition, so a per-line reading needs no normalizing.
+
+So `space-threshold` sorts a line's pixel gaps, takes the widest ratio step
+between neighbours, and splits there when the step is at least `:min-step` and
+the narrow side is under `:split-ceiling` of the page's median type size.
+`page-scale` is the only place `size` is still read, and only as a page median,
+where the noise averages out.
+
+There is no knob left. Nothing is recorded per book and nothing is passed in.
+
+### A line that cannot tell asks its page
+
+A line finds that step only when it holds both populations, and plenty do not:
+one that is all whole words shows a single band, and so does one that is all
+broken word. Reading those as "every gap is a space" is right for a volume whose
+OCR keeps words whole and ruinous for one whose OCR does not.
+
+| volume | gaps under 2px | lines that find a step |
+|---|---|---|
+| *Fersenska mordet* | 50.3% | 76% |
+| dagbok 3 | 37.2% | 62% |
+| the other eight | 0.3–1.7% | 1–5% |
+
+Fersenska splits words so relentlessly that most of its lines can see it, and the
+eight clean volumes split so little that almost none can and none needs to. Only
+dagbok 3 lives in between, and its 38% of undecided lines threw out 3,186 badly
+shattered ones, which is what the volume looked like in the reader. Its own page
+31 is the shape of it: gaps of 0.9–1.5px against 3.3–7.2px, textbook bimodal,
+rejected because the step came to 2.20 against a `:min-step` of 2.25, while every
+neighbouring line on the page resolved at 2.16–2.92.
+
+So `page-threshold` asks the page. Lines that found a step lend it to lines that
+did not, and a page where too few found one — a clean page, by that same measure
+— lends nothing and leaves every gap a space. It lends low in its thresholds
+rather than the middle, because the cost is lopsided: too high swallows the
+narrow space after a word ending in `f`, whose ink overhangs its box, and
+forfeits two whole words (`af hvad` came back as `afhvad`), while too low merely
+leaves one word split.
+
+A count of lines is not enough to decide a page has spoken, and this is the trap
+to know about. Three lines of one 43-line page of dagbok 5 are a cast list set
+with dot leaders; the runs of dots read as split words and yielded a threshold
+of 2.9px, which lent to the body paragraphs above swallowed their narrower word
+spaces and ran `att bevilja densamma` together. Requiring a *share* of the page
+— `:min-page-share`, against a median share of 0.00 on the seven cleanest
+volumes and 0.69 and 0.93 on the two that split — costs dagbok 3 0.3 points and
+removes every case of that kind.
+
+The line still decides wherever it can, and the page is consulted only in its
+silence, so the eight clean volumes are all but untouched: 69 lines between
+them, none of them body prose, mostly runs of index dashes and the same dot
+leaders.
+
+### Measure spacing against the shelf, not against token shapes
+
+The obvious proxies are worse than no measurement. Counting tokens of 14+
+characters as words glued together and single characters as words shattered
+mostly counts Swedish: `i` is a preposition that occurs 2884 times in dagbok 3
+alone, and `riddarhussekreterarens` is one word.
+
+`bb spacing-report` asks the shelf instead. A word is known if it appears, whole,
+three times or more among the *other* volumes' raw fragments; a rendering scores
+the share of its letters landing in known words. Letters, so that gluing and
+shattering both cost something. Raw fragments, so the yardstick does not move
+with the rule under test. Leave-one-out, so a volume cannot vouch for itself.
+
+And a known word must be **four letters or more**, which is the whole difference
+between a measurement and a mirror. Every letter of the alphabet occurs often
+enough across the shelf to be a word in its own right, and so do `en`, `är`,
+`an`, `ta`, `la` and `ed`. Score every known word and a line shattered into
+letters and pairs comes back near 100%: the metric goes blind to the one failure
+it exists to catch. That is not hypothetical — the per-line rule shipped reading
+dagbok 3 *worse* than the constant it replaced, and this report called it an
+improvement. Short words are dropped from the numerator but kept in the total, so
+breaking a word up can never pay; genuine short words earn nothing either, which
+costs every rendering the same.
+
+Sanity-check the metric before trusting it, on a sentence whose right answer is
+known: read correctly 80%, shattered 23%, run together 0%. A proxy that cannot
+rank those three is measuring Swedish.
+
+Scores run low by construction, so read them against each other and against the
+same volumes yesterday, never against 100:
+
+| volume | per-book constant | per line | per line, page asked |
 |---|---|---|---|
-| splits words | 21–50% | *Fersenska mordet*, dagbok 3 | 0.40 |
-| keeps words whole | 0.1–0.9% | the other eight | 0.20 |
+| dagbok 3 | 66.1% | 65.4% | **69.8%** |
+| *Fersenska mordet* | 70.1% | 71.5% | **71.9%** |
+| the other eight | 69.1–73.5% | 69.1–73.5% | 69.1–73.5% |
 
-Where the OCR does not break words, nearly every gap is a word space, and 0.35
-closes about a fifth of them: the volume reads with words run together, which is
-the symptom to recognise. Where it does break words, a low threshold shatters
-them instead — dagbok 3 at 0.15 turns 18% of its tokens into single letters.
+Count shattered lines alongside the score, since that is the failure the score
+is weakest at seeing even after the fix: over the same three columns, 353 →
+3,186 → 724 for dagbok 3, and 3 → 29 → 4 for *Fersenska mordet*. The rest sit
+between 1 and 41 throughout.
 
-So the book is asked, not told: `gap-profile` measures the share and picks the
-threshold, `bb calibrate` records it as `:gap-k` in the book's own metadata, and
-`read-book` prefers, in order, `--gap-k`, the recorded value, then a fresh
-measurement. Re-run `bb calibrate` after banking a volume.
-
-Judge a change here by both failure modes at once. Tokens of 14 characters or
-more approximate words glued together, single-character tokens approximate words
-shattered; minimising their sum is what picked the two thresholds above. Neither
-proxy knows Swedish, where long compounds and one-letter words are both ordinary,
-so treat differences of one step (0.15 against 0.25) as noise rather than signal.
+A change that lowers any volume's share is wrong however well the page you were
+looking at reads.
 
 ### Printed lines are not overlay divs
 

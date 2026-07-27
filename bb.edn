@@ -30,16 +30,16 @@
                         (cli/parse-opts *command-line-args*
                                         {:coerce {:port :int :start :int :end :int :every :int}}))}
 
-  calibrate {:doc "Measure how each banked book is set and record its word-space threshold (opts: --in)"
-             :task (book/calibrate
-                    (cli/parse-opts *command-line-args* {}))}
-
-  make-book {:doc "Render a banked EDN to Markdown + PDF/EPUB via pandoc (opts: --in | --all --from --to --skip --format pdf|epub|both --gap-k --out-dir --name --title --author --lang)"
+  make-book {:doc "Render a banked EDN to Markdown + PDF/EPUB via pandoc (opts: --in | --all --from --to --skip --format pdf|epub|both --out-dir --name --title --author --lang)"
              :task (book/make-book
                     (cli/parse-opts *command-line-args*
-                                    {:coerce {:from :int :to :int :gap-k :double}}))}
+                                    {:coerce {:from :int :to :int}}))}
 
-  ocr-report {:doc "Rank a banked book's pages by how much reads as OCR failure (opts: --in --worst --gap-k)"
+  ocr-report {:doc "Rank a banked book's pages by how much reads as OCR failure (opts: --in --worst)"
               :task (book/ocr-report
                      (cli/parse-opts *command-line-args*
-                                     {:coerce {:worst :int :gap-k :double}}))}}}
+                                     {:coerce {:worst :int}}))}
+
+  spacing-report {:doc "Score each banked book's word spacing against the shelf's own vocabulary (opts: --in)"
+                  :task (book/spacing-report
+                         (cli/parse-opts *command-line-args* {}))}}}

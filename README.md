@@ -72,7 +72,6 @@ bb make-book --in data/hedvig-elisabet-charlotta-dagbok1.edn --from 11 --skip 21
 | `--from` / `--to` | First and last scan page to include |
 | `--skip` | Pages to drop, e.g. `21-32,478` (pandoc rebuilds the TOC from headings) |
 | `--format` | `pdf`, `epub`, or `both` (default) |
-| `--gap-k` | Word-space threshold as a fraction of type size (default `0.35`) |
 | `--title` / `--author` | Override what the download recorded |
 
 Title, author and output name otherwise come from the EDN itself, so a plain
@@ -118,18 +117,29 @@ word across several of them. Their positions are what say where the real word
 boundaries are: a wide gap is a space, a narrow one is a broken word.
 `make-book` reassembles the words on the way in.
 
-How wide is wide, though, varies by volume — it depends on how the book was set
-and on whether its OCR splits words at all. `bb calibrate` measures each banked
-book and records the threshold in the book itself:
+How wide is wide has no fixed answer, not even per volume. The type is
+justified, so the word spaces stretch and shrink line by line to reach the right
+margin, while the gaps inside a split word stay narrow. Each printed line is
+therefore read on its own: sort its gaps, find the widest step between them, and
+if the step is convincing enough, everything above it is a space.
+
+Some lines show no such step — they hold one long split word, or none at all.
+Those borrow the reading of the page around them, and on a page where no line
+found a step, which is what a volume the OCR kept whole looks like, every gap is
+a space.
+
+Nothing needs measuring or configuring per book. To check that a change to any
+of this actually helped, ask the shelf:
 
 ```bash
-bb calibrate            # or --in data/one-book.edn
+bb spacing-report       # or --in data/one-book.edn
 ```
 
-Books whose OCR keeps words whole need a low threshold, because nearly every gap
-in them is a real word space; books whose OCR splits words need a high one, to
-avoid rebuilding the text as single letters. Rendering uses the recorded value,
-measures the book if there is none, and lets `--gap-k` override either.
+Each volume is scored on the share of its letters that land in words of four
+letters or more that the *other* volumes know — the only yardstick here that
+isn't fooled by Swedish, where `i` is a preposition and
+`riddarhussekreterarens` is one word. The scores run low by construction, and
+are worth comparing to each other and to yesterday's, not to 100.
 
 Footnotes are recognised by their smaller, tighter-set type at the foot of a
 page and emitted as proper footnotes, rather than being spliced into whatever
@@ -157,7 +167,6 @@ A whole author is one command, left to run unattended:
 
 ```bash
 bb bank-series --author HedvigElisabetCharlotta   # every volume, skipping banked ones
-bb calibrate                                      # measure each book's word spacing
 bb make-book --all                                # render the shelf
 ```
 
